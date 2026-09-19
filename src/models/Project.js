@@ -32,6 +32,13 @@ const ProjectSchema = new mongoose.Schema({
   sbomIntegrityStatus: { type: String },
   sbomId: { type: mongoose.Schema.Types.ObjectId, ref: 'SBOM' },
   uploadPath: { type: String },
+  // License analysis fields
+  licenseAnalysisStatus: { type: String },
+  licenseAnalysisCompletedAt: { type: Date },
+  totalLicensedDependencies: { type: Number, default: 0 },
+  approvedLicenses: { type: Number, default: 0 },
+  reviewLicenses: { type: Number, default: 0 },
+  unknownLicenses: { type: Number, default: 0 },
   // Phase 7: Risk analysis fields
   riskAnalysisStatus: { type: String },
   riskAnalysisStartedAt: { type: Date },

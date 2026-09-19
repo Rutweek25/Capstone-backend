@@ -3,5 +3,6 @@ node_modules/
 uploads/
 generated-sboms/
 reports/
+temp/
 .temp/
 .DS_Store

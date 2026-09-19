@@ -19,13 +19,20 @@ function evaluateSecurity(project, risks){
   return { result: (counts.critical>0)?'FAIL':((counts.high>0)?'REVIEW':'PASS'), reason: `Critical:${counts.critical} High:${counts.high} Medium:${counts.medium} Low:${counts.low}` }
 }
 
-function evaluateLicense(project){
-  // compute from project license counts if available
-  const approved = project.approvedLicenses || 0
-  const review = project.reviewLicenses || 0
-  const unknown = project.unknownLicenses || 0
+function evaluateLicense(project, licenses = []){
+  // compute from project license counts or licenses directly
+  let review = project.reviewLicenses || 0
+  let unknown = project.unknownLicenses || 0
+  let approved = project.approvedLicenses || 0
+
+  if (licenses && licenses.length > 0) {
+    review = licenses.filter(l => l.complianceStatus === 'REVIEW').length
+    unknown = licenses.filter(l => l.complianceStatus === 'UNKNOWN').length
+    approved = licenses.filter(l => l.complianceStatus === 'APPROVED').length
+  }
+
   let status = 'PASS'
-  if (review > 0 || unknown > 0) status = review>0? 'REVIEW' : 'REVIEW'
+  if (review > 0 || unknown > 0) status = review > 0 ? 'REVIEW' : 'REVIEW'
   const reason = `Approved:${approved} Review:${review} Unknown:${unknown}`
   return { result: status, reason }
 }
@@ -54,8 +61,9 @@ async function evaluatePolicies(projectId){
   }
 
   const risks = await RiskAnalysis.find({ projectId }).lean()
+  const licenses = await License.find({ projectId }).lean()
   const security = evaluateSecurity(project, risks)
-  const license = evaluateLicense(project)
+  const license = evaluateLicense(project, licenses)
   const sbom = evaluateSBOM(project)
 
   // determine overall

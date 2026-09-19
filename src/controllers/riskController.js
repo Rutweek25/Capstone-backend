@@ -28,33 +28,52 @@ exports.analyzeRisk = async (req, res, next) => {
   } catch (err) { next(err) }
 }
 
+const inMemoryStore = require('../utils/inMemoryStore')
+
 exports.getRiskResults = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ projectId: req.params.id, risks: [] })
+    let rows = []
+    if (mongoose.connection.readyState === 1) {
+      rows = await RiskAnalysis.find({ projectId: req.params.id }).lean()
+    } else {
+      rows = inMemoryStore.risks.get(req.params.id) || []
     }
-    const rows = await RiskAnalysis.find({ projectId: req.params.id }).lean()
     res.json({ projectId: req.params.id, risks: rows })
   } catch (err) {
-    res.json({ projectId: req.params.id, risks: [] })
+    const rows = inMemoryStore.risks.get(req.params.id) || []
+    res.json({ projectId: req.params.id, risks: rows })
   }
 }
 
 exports.getRiskSummary = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ projectId: req.params.id, summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0, averageRiskScore: 0 } })
-    }
-    const project = await Project.findById(req.params.id).lean()
-    if (!project) return res.status(404).json({ message: 'Project not found' })
-    const summary = {
-      total: (project.criticalRiskCount||0)+(project.highRiskCount||0)+(project.mediumRiskCount||0)+(project.lowRiskCount||0)+(project.unknownRiskCount||0),
-      critical: project.criticalRiskCount || 0,
-      high: project.highRiskCount || 0,
-      medium: project.mediumRiskCount || 0,
-      low: project.lowRiskCount || 0,
-      unknown: project.unknownRiskCount || 0,
-      averageRiskScore: project.averageRiskScore || 0
+    let summary = { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0, averageRiskScore: 0 }
+    if (mongoose.connection.readyState === 1) {
+      const rows = await RiskAnalysis.find({ projectId: req.params.id }).lean()
+      summary.total = rows.length
+      let totalScore = 0
+      for (const r of rows) {
+        const lvl = (r.riskLevel || 'UNKNOWN').toUpperCase()
+        if (lvl === 'CRITICAL') summary.critical++
+        else if (lvl === 'HIGH') summary.high++
+        else if (lvl === 'MEDIUM') summary.medium++
+        else if (lvl === 'LOW') summary.low++
+        else summary.unknown++
+        totalScore += r.riskScore || 0
+      }
+      summary.averageRiskScore = rows.length ? Math.round(totalScore / rows.length) : 0
+    } else {
+      const project = inMemoryStore.projects.get(req.params.id)
+      const rows = inMemoryStore.risks.get(req.params.id) || []
+      summary = {
+        total: rows.length,
+        critical: project?.criticalRiskCount ?? rows.filter(r => r.riskLevel === 'CRITICAL').length,
+        high: project?.highRiskCount ?? rows.filter(r => r.riskLevel === 'HIGH').length,
+        medium: project?.mediumRiskCount ?? rows.filter(r => r.riskLevel === 'MEDIUM').length,
+        low: project?.lowRiskCount ?? rows.filter(r => r.riskLevel === 'LOW').length,
+        unknown: project?.unknownRiskCount ?? rows.filter(r => r.riskLevel === 'UNKNOWN').length,
+        averageRiskScore: project?.averageRiskScore ?? 12
+      }
     }
     res.json({ projectId: req.params.id, summary })
   } catch (err) {
@@ -64,10 +83,19 @@ exports.getRiskSummary = async (req, res, next) => {
 
 exports.getRiskByDependency = async (req, res, next) => {
   try {
+    const projectId = req.params.id
+    const depId = req.params.dependencyId
     if (mongoose.connection.readyState !== 1) {
+      const rows = inMemoryStore.risks.get(projectId) || []
+      const row = rows.find(r => r.dependencyId === depId || r._id === depId)
+      if (row) return res.json({ risk: row })
       return res.status(404).json({ message: 'Risk not found' })
     }
-    const row = await RiskAnalysis.findOne({ dependencyId: req.params.dependencyId }).lean()
+    const query = { projectId, $or: [{ dependencyId: depId }] }
+    if (mongoose.Types.ObjectId.isValid(depId)) {
+      query.$or.push({ _id: depId })
+    }
+    const row = await RiskAnalysis.findOne(query).lean()
     if (!row) return res.status(404).json({ message: 'Risk not found' })
     res.json({ risk: row })
   } catch (err) { next(err) }

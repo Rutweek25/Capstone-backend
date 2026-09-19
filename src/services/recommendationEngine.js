@@ -68,7 +68,7 @@ async function generateRecommendations(projectId) {
   // 2. License Compliance Recommendations
   for (const lic of licenses) {
     const status = (lic.complianceStatus || 'UNKNOWN').toUpperCase()
-    const spdx = lic.spdxLicense || lic.license || 'UNKNOWN'
+    const spdx = (Array.isArray(lic.spdxIdentifier) ? lic.spdxIdentifier.join(' OR ') : lic.spdxIdentifier) || lic.normalizedLicense || lic.detectedLicense || 'UNKNOWN'
 
     if (status === 'REVIEW') {
       recDocs.push({

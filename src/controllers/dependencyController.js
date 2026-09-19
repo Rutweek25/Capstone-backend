@@ -92,25 +92,32 @@ exports.analyzeDependencies = async (req, res, next) => {
   } catch (err) { next(err) }
 }
 
+const inMemoryStore = require('../utils/inMemoryStore')
+
 exports.getDependencies = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ projectId: req.params.id, summary: { total: 0, direct: 0, transitive: 0 }, dependencies: [] })
+    let deps = []
+    if (mongoose.connection.readyState === 1) {
+      deps = await Dependency.find({ projectId: req.params.id }).lean()
+    } else {
+      deps = inMemoryStore.dependencies.get(req.params.id) || []
     }
-    const deps = await Dependency.find({ projectId: req.params.id }).lean()
     const summary = { total: deps.length, direct: deps.filter(d => d.type === 'direct').length, transitive: deps.filter(d => d.type === 'transitive').length }
     res.json({ projectId: req.params.id, summary, dependencies: deps })
   } catch (err) {
-    res.json({ projectId: req.params.id, summary: { total: 0, direct: 0, transitive: 0 }, dependencies: [] })
+    const deps = inMemoryStore.dependencies.get(req.params.id) || []
+    res.json({ projectId: req.params.id, summary: { total: deps.length, direct: deps.filter(d => d.type === 'direct').length, transitive: deps.filter(d => d.type === 'transitive').length }, dependencies: deps })
   }
 }
 
 exports.getDependencyGraphData = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ nodes: [{ id: 'root', data: { label: 'Application' } }], edges: [] })
+    let deps = []
+    if (mongoose.connection.readyState === 1) {
+      deps = await Dependency.find({ projectId: req.params.id }).lean()
+    } else {
+      deps = inMemoryStore.dependencies.get(req.params.id) || []
     }
-    const deps = await Dependency.find({ projectId: req.params.id }).lean()
     const nodes = [{ id: 'root', data: { label: 'Application' } }]
     const nodeIds = new Set(['root'])
     const edges = []

@@ -2,17 +2,17 @@ const mongoose = require('mongoose')
 const Recommendation = require('../models/Recommendation')
 const { generateRecommendations } = require('../services/recommendationEngine')
 
+const inMemoryStore = require('../utils/inMemoryStore')
+
 exports.generate = async (req, res, next) => {
   try {
     const projectId = req.params.id
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({
-        recommendations: [],
-        summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0, open: 0 }
-      })
+    if (mongoose.connection.readyState === 1) {
+      const result = await generateRecommendations(projectId)
+      return res.json(result)
     }
-    const result = await generateRecommendations(projectId)
-    res.json(result)
+    const memRecs = inMemoryStore.recommendations.get(projectId) || []
+    res.json({ recommendations: memRecs, summary: { total: memRecs.length, critical: 0, high: 0, medium: 0, low: 0, info: 0, open: memRecs.length } })
   } catch (err) {
     next(err)
   }
@@ -21,26 +21,28 @@ exports.generate = async (req, res, next) => {
 exports.getRecommendations = async (req, res, next) => {
   try {
     const projectId = req.params.id
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({ projectId, recommendations: [] })
+    let list = []
+    if (mongoose.connection.readyState === 1) {
+      list = await Recommendation.find({ projectId }).sort({ createdAt: -1 }).lean()
+    } else {
+      list = inMemoryStore.recommendations.get(projectId) || []
     }
-    const list = await Recommendation.find({ projectId }).sort({ createdAt: -1 }).lean()
     res.json({ projectId, recommendations: list })
   } catch (err) {
-    res.json({ projectId: req.params.id, recommendations: [] })
+    const list = inMemoryStore.recommendations.get(req.params.id) || []
+    res.json({ projectId: req.params.id, recommendations: list })
   }
 }
 
 exports.getSummary = async (req, res, next) => {
   try {
     const projectId = req.params.id
-    if (mongoose.connection.readyState !== 1) {
-      return res.json({
-        projectId,
-        summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0, open: 0 }
-      })
+    let list = []
+    if (mongoose.connection.readyState === 1) {
+      list = await Recommendation.find({ projectId }).lean()
+    } else {
+      list = inMemoryStore.recommendations.get(projectId) || []
     }
-    const list = await Recommendation.find({ projectId }).lean()
     const summary = {
       total: list.length,
       critical: list.filter(r => r.priority === 'CRITICAL').length,
@@ -58,10 +60,15 @@ exports.getSummary = async (req, res, next) => {
 
 exports.getRecommendationById = async (req, res, next) => {
   try {
+    const projectId = req.params.id
+    const recId = req.params.recommendationId
     if (mongoose.connection.readyState !== 1) {
+      const memRecs = inMemoryStore.recommendations.get(projectId) || []
+      const found = memRecs.find(r => r._id === recId)
+      if (found) return res.json({ recommendation: found })
       return res.status(404).json({ message: 'Recommendation not found' })
     }
-    const doc = await Recommendation.findById(req.params.recommendationId).lean()
+    const doc = await Recommendation.findOne({ _id: recId, projectId }).lean()
     if (!doc) return res.status(404).json({ message: 'Recommendation not found' })
     res.json({ recommendation: doc })
   } catch (err) {
@@ -71,12 +78,20 @@ exports.getRecommendationById = async (req, res, next) => {
 
 exports.updateStatus = async (req, res, next) => {
   try {
+    const projectId = req.params.id
+    const recId = req.params.recommendationId
     const { status } = req.body
     if (mongoose.connection.readyState !== 1) {
-      return res.json({ recommendation: { _id: req.params.recommendationId, status: status || 'OPEN' } })
+      const memRecs = inMemoryStore.recommendations.get(projectId) || []
+      const found = memRecs.find(r => r._id === recId)
+      if (found) {
+        found.status = status || 'OPEN'
+        return res.json({ recommendation: found })
+      }
+      return res.status(404).json({ message: 'Recommendation not found' })
     }
-    const doc = await Recommendation.findByIdAndUpdate(
-      req.params.recommendationId,
+    const doc = await Recommendation.findOneAndUpdate(
+      { _id: recId, projectId },
       { status, updatedAt: new Date() },
       { new: true }
     )

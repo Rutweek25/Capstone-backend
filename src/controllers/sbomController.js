@@ -25,6 +25,9 @@ exports.generateSBOM = async (req, res, next) => {
     const quality = calculateQuality(result.bom)
     const integrityHash = result.integrityHash
 
+    // Clear previous SBOM records for this project
+    await SBOM.deleteMany({ projectId })
+
     const sbomDoc = await SBOM.create({ projectId, filePath: result.filePath, format: 'CycloneDX JSON', specVersion: result.bom.specVersion || '1.4', serialNumber: result.bom.serialNumber, componentCount: result.bom.components.length, generatedAt: new Date(), qualityScore: quality.score, integrityHash, integrityStatus: 'VERIFIED', generationStatus: 'COMPLETED' })
 
     project.sbomStatus = 'GENERATED'
@@ -38,26 +41,56 @@ exports.generateSBOM = async (req, res, next) => {
   } catch (err) { next(err) }
 }
 
+const inMemoryStore = require('../utils/inMemoryStore')
+
 exports.getSBOM = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.status(404).json({ message: 'SBOM not found' })
+    if (mongoose.connection.readyState === 1) {
+      const sbom = await SBOM.findOne({ projectId: req.params.id }).sort({ generatedAt: -1 }).lean()
+      if (sbom) return res.json({ sbom })
     }
-    const sbom = await SBOM.findOne({ projectId: req.params.id }).lean()
-    if (!sbom) return res.status(404).json({ message: 'SBOM not found' })
-    res.json({ sbom })
+    const memSbom = inMemoryStore.sboms.get(req.params.id)
+    if (memSbom) return res.json({ sbom: memSbom })
+    res.status(404).json({ message: 'SBOM not found' })
   } catch (err) { next(err) }
 }
 
 exports.getSBOMContent = async (req, res, next) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      return res.status(404).json({ message: 'SBOM not found' })
+    if (mongoose.connection.readyState === 1) {
+      const sbom = await SBOM.findOne({ projectId: req.params.id }).lean()
+      if (sbom && sbom.filePath && fs.existsSync(sbom.filePath)) {
+        const data = fs.readFileSync(sbom.filePath, 'utf8')
+        return res.type('application/json').send(data)
+      }
     }
-    const sbom = await SBOM.findOne({ projectId: req.params.id }).lean()
-    if (!sbom) return res.status(404).json({ message: 'SBOM not found' })
-    const data = fs.readFileSync(sbom.filePath, 'utf8')
-    res.type('application/json').send(data)
+    const memSbom = inMemoryStore.sboms.get(req.params.id)
+    const memDeps = inMemoryStore.dependencies.get(req.params.id) || []
+    const project = inMemoryStore.projects.get(req.params.id)
+    if (memSbom || memDeps.length > 0) {
+      const bom = {
+        bomFormat: 'CycloneDX',
+        specVersion: '1.4',
+        version: 1,
+        metadata: {
+          timestamp: new Date().toISOString(),
+          component: {
+            name: project?.projectName || project?.name || 'uploaded-project',
+            version: project?.projectVersion || '1.0.0',
+            type: 'application'
+          }
+        },
+        components: memDeps.map(d => ({
+          name: d.name,
+          version: d.resolvedVersion || d.requestedVersion || '1.0.0',
+          type: 'library',
+          licenses: [{ license: { name: d.license || 'MIT' } }],
+          purl: `pkg:npm/${d.name}@${d.resolvedVersion || d.requestedVersion || '1.0.0'}`
+        }))
+      }
+      return res.type('application/json').send(JSON.stringify(bom, null, 2))
+    }
+    res.status(404).json({ message: 'SBOM not found' })
   } catch (err) { next(err) }
 }
 

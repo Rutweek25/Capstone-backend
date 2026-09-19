@@ -32,8 +32,9 @@ app.use('/api', policyRoutes);
 app.use('/api', recommendationRoutes);
 app.use('/api', complianceReportRoutes);
 
-// Health
-app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+// Health & System Status
+app.get('/api/health', (req, res) => res.json({ status: 'ok', database: connectDB.getDbStatus() }));
+app.get('/api/system/status', (req, res) => res.json({ status: 'ok', database: connectDB.getDbStatus() }));
 
 // Basic error handler
 app.use((err, req, res, next) => {
