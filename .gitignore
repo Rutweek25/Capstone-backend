@@ -1,0 +1,7 @@
+node_modules/
+.env
+uploads/
+generated-sboms/
+reports/
+.temp/
+.DS_Store

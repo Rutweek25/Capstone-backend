@@ -1,0 +1,49 @@
+const mongoose = require('mongoose');
+
+const ProjectSchema = new mongoose.Schema({
+  name: { type: String, required: true },
+  originalFileName: { type: String },
+  ecosystem: { type: String, default: 'npm' },
+  packageManager: { type: String },
+  projectName: { type: String },
+  projectVersion: { type: String },
+  packageJsonPath: { type: String },
+  packageLockPath: { type: String },
+  dependencyCounts: {
+    dependencies: { type: Number, default: 0 },
+    devDependencies: { type: Number, default: 0 },
+    peerDependencies: { type: Number, default: 0 },
+    optionalDependencies: { type: Number, default: 0 }
+  },
+  dependencyAnalysisStatus: { type: String },
+  dependencyAnalysisStartedAt: { type: Date },
+  dependencyAnalysisCompletedAt: { type: Date },
+  dependencyAnalysisError: { type: String },
+  totalDependencies: { type: Number, default: 0 },
+  directDependencies: { type: Number, default: 0 },
+  transitiveDependencies: { type: Number, default: 0 },
+  status: { type: String, default: 'uploaded' },
+  analysisStatus: { type: String, default: 'pending' },
+  analysisError: { type: String },
+  analyzedAt: { type: Date },
+  sbomStatus: { type: String },
+  sbomGeneratedAt: { type: Date },
+  sbomQualityScore: { type: Number },
+  sbomIntegrityStatus: { type: String },
+  sbomId: { type: mongoose.Schema.Types.ObjectId, ref: 'SBOM' },
+  uploadPath: { type: String },
+  // Phase 7: Risk analysis fields
+  riskAnalysisStatus: { type: String },
+  riskAnalysisStartedAt: { type: Date },
+  riskAnalysisCompletedAt: { type: Date },
+  riskAnalysisError: { type: String },
+  criticalRiskCount: { type: Number, default: 0 },
+  highRiskCount: { type: Number, default: 0 },
+  mediumRiskCount: { type: Number, default: 0 },
+  lowRiskCount: { type: Number, default: 0 },
+  unknownRiskCount: { type: Number, default: 0 },
+  averageRiskScore: { type: Number },
+  createdAt: { type: Date, default: Date.now }
+});
+
+module.exports = mongoose.model('Project', ProjectSchema);

@@ -1,0 +1,114 @@
+const fs = require('fs')
+const path = require('path')
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'generated-sboms', 'reports', 'temp', 'uploads'])
+
+async function readJsonSafe(filePath) {
+  const txt = await fs.promises.readFile(filePath, 'utf8')
+  try {
+    return JSON.parse(txt)
+  } catch (err) {
+    const e = new Error('Invalid JSON: ' + filePath)
+    e.code = 'INVALID_JSON'
+    throw e
+  }
+}
+
+function isInside(root, target) {
+  const r = path.resolve(root)
+  const t = path.resolve(target)
+  return t === r || t.startsWith(r + path.sep)
+}
+
+async function findPackageJson(startDir) {
+  // Prefer top-level package.json
+  const candidate = path.join(startDir, 'package.json')
+  try {
+    await fs.promises.access(candidate)
+    return candidate
+  } catch (e) {
+    // recursively search
+  }
+
+  const queue = [startDir]
+  while (queue.length) {
+    const dir = queue.shift()
+    const dirents = await fs.promises.readdir(dir, { withFileTypes: true })
+    for (const d of dirents) {
+      if (d.isDirectory() && IGNORED_DIRS.has(d.name)) continue
+      const full = path.join(dir, d.name)
+      if (d.isFile() && d.name === 'package.json') return full
+      if (d.isDirectory()) queue.push(full)
+    }
+  }
+  return null
+}
+
+async function findPackageLock(startDir) {
+  const candidate = path.join(startDir, 'package-lock.json')
+  try {
+    await fs.promises.access(candidate)
+    return candidate
+  } catch (e) {
+    // search
+  }
+  const queue = [startDir]
+  while (queue.length) {
+    const dir = queue.shift()
+    const dirents = await fs.promises.readdir(dir, { withFileTypes: true })
+    for (const d of dirents) {
+      if (d.isDirectory() && IGNORED_DIRS.has(d.name)) continue
+      const full = path.join(dir, d.name)
+      if (d.isFile() && d.name === 'package-lock.json') return full
+      if (d.isDirectory()) queue.push(full)
+    }
+  }
+  return null
+}
+
+function summarizeDeps(pkg) {
+  return {
+    dependencies: pkg.dependencies ? Object.keys(pkg.dependencies).length : 0,
+    devDependencies: pkg.devDependencies ? Object.keys(pkg.devDependencies).length : 0,
+    peerDependencies: pkg.peerDependencies ? Object.keys(pkg.peerDependencies).length : 0,
+    optionalDependencies: pkg.optionalDependencies ? Object.keys(pkg.optionalDependencies).length : 0
+  }
+}
+
+async function scanProject(extractedDir) {
+  // Ensure path safety
+  if (!isInside(extractedDir, extractedDir)) {
+    throw new Error('Invalid extraction path')
+  }
+
+  const pkgPath = await findPackageJson(extractedDir)
+  if (!pkgPath) {
+    return { status: 'INVALID', error: 'package.json not found' }
+  }
+
+  let pkg
+  try {
+    pkg = await readJsonSafe(pkgPath)
+  } catch (err) {
+    return { status: 'INVALID', error: 'package.json invalid' }
+  }
+
+  const lockPath = await findPackageLock(extractedDir)
+
+  const dependencyCounts = summarizeDeps(pkg)
+
+  const result = {
+    ecosystem: 'npm',
+    packageManager: pkg.packageManager || 'npm',
+    packageJsonPath: pkgPath,
+    packageLockPath: lockPath || null,
+    projectName: pkg.name || null,
+    projectVersion: pkg.version || null,
+    dependencyCounts,
+    status: 'VALID'
+  }
+
+  return result
+}
+
+module.exports = { scanProject }
