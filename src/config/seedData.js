@@ -7,23 +7,48 @@ const SBOM = require('../models/SBOM');
 const Policy = require('../models/Policy');
 const Recommendation = require('../models/Recommendation');
 const ComplianceReport = require('../models/ComplianceReport');
+const User = require('../models/User');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 async function seedData() {
   try {
+    // Demo data seeding is disabled by default unless explicitly enabled via SEED_DEMO_DATA=true
+    const shouldSeed = process.env.SEED_DEMO_DATA === 'true';
+    if (!shouldSeed) {
+      if (process.env.NODE_ENV !== 'test') {
+        console.log('[SEED] Demo seeding is disabled (SEED_DEMO_DATA is not "true"). Preserving pristine database.');
+      }
+      return;
+    }
+
     const existing = await Project.countDocuments();
     if (existing > 0) {
-      console.log(`Database already has ${existing} projects. Skipping seed.`);
+      console.log(`[SEED] Database already has ${existing} projects. Skipping seed.`);
       return;
     }
 
     console.log('Seeding initial authentic MongoDB project datasets...');
 
+    // Dedicated demo owner for seed fixtures
+    let demoUser = await User.findOne({ googleId: 'demo-system-seed-user' });
+    if (!demoUser) {
+      demoUser = await User.create({
+        googleId: 'demo-system-seed-user',
+        name: 'SDSCC Demo Account',
+        email: 'demo@sdscc.internal',
+        profileImage: '',
+        authProvider: 'system',
+        role: 'user',
+        lastLoginAt: new Date()
+      });
+    }
+
     // Project 1: FinTech Payment Gateway (High Risk)
     const p1 = await Project.create({
       name: 'fintech-payment-gateway',
+      ownerId: demoUser._id,
       projectName: 'FinTech Payment Gateway',
       projectVersion: '2.4.1',
       ecosystem: 'npm',
@@ -458,6 +483,7 @@ async function seedData() {
     // Project 2: OAuth2 Authentication API (Low Risk / Clean)
     const p2 = await Project.create({
       name: 'oauth2-auth-api',
+      ownerId: demoUser._id,
       projectName: 'OAuth2 Authentication API',
       projectVersion: '1.8.0',
       ecosystem: 'npm',

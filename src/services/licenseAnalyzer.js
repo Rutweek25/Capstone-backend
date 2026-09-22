@@ -130,17 +130,22 @@ async function analyze(projectId, options = {}) {
   if (!project) throw new Error('Project not found')
   if (project.dependencyAnalysisStatus !== 'COMPLETED') throw new Error('Dependency analysis must be completed before license analysis')
 
-  // extract uploaded project safely
-  const tmpBase = path.join(__dirname, '../../temp')
-  await fs.promises.mkdir(tmpBase, { recursive: true })
-  const id = crypto.randomBytes(8).toString('hex')
-  const extractDir = path.join(tmpBase, id)
-  await fs.promises.mkdir(extractDir, { recursive: true })
-  await extractZipSecure(project.uploadPath, extractDir)
-
-  // run scanner to find package-lock/package.json
-  const scan = await scanProject(extractDir)
-  const lockPath = scan.packageLockPath
+  let lockPath = null
+  let extractDir = null
+  if (project.uploadPath && fs.existsSync(project.uploadPath)) {
+    const tmpBase = path.join(__dirname, '../../temp')
+    await fs.promises.mkdir(tmpBase, { recursive: true })
+    const id = crypto.randomBytes(8).toString('hex')
+    extractDir = path.join(tmpBase, id)
+    await fs.promises.mkdir(extractDir, { recursive: true })
+    try {
+      await extractZipSecure(project.uploadPath, extractDir)
+      const scan = await scanProject(extractDir)
+      lockPath = scan.packageLockPath
+    } catch (err) {
+      // extraction failed or not a zip
+    }
+  }
 
   const deps = await Dependency.find({ projectId }).lean()
   const results = []
@@ -160,7 +165,7 @@ async function analyze(projectId, options = {}) {
     if (fromLock) { detected = fromLock.raw; source = fromLock.source }
 
     // if not found, search package.json files in extracted project
-    if (!detected) {
+    if (!detected && extractDir) {
       const found = await searchPackageJsonForLicense(extractDir, pkgName, pkgVersion)
       if (found) { detected = found.raw; source = 'package.json' }
     }
@@ -222,7 +227,9 @@ async function analyze(projectId, options = {}) {
   await project.save()
 
   // cleanup
-  try { await fs.promises.rm(extractDir, { recursive: true, force: true }) } catch (e) {}
+  if (extractDir) {
+    try { await fs.promises.rm(extractDir, { recursive: true, force: true }) } catch (e) {}
+  }
 
   return { results, summary }
 }

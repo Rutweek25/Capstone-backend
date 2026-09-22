@@ -13,18 +13,18 @@ async function generateSBOM(projectId, options = {}) {
     throw new Error('Dependency analysis must be completed before SBOM generation')
   }
 
-  if (!project.uploadPath || !fs.existsSync(project.uploadPath)) throw new Error('Uploaded file not found')
-
-  // Extract to temp
-  const tmpBase = path.join(__dirname, '../../temp')
-  await fs.promises.mkdir(tmpBase, { recursive: true })
-  const id = crypto.randomBytes(8).toString('hex')
-  const extractDir = path.join(tmpBase, id)
-  await fs.promises.mkdir(extractDir, { recursive: true })
-  try {
-    await extractZipSecure(project.uploadPath, extractDir)
-  } catch (err) {
-    throw new Error('Extraction failed: ' + err.message)
+  // Extract to temp if uploaded zip archive exists
+  if (project.uploadPath && fs.existsSync(project.uploadPath)) {
+    const tmpBase = path.join(__dirname, '../../temp')
+    await fs.promises.mkdir(tmpBase, { recursive: true })
+    const id = crypto.randomBytes(8).toString('hex')
+    const extractDir = path.join(tmpBase, id)
+    await fs.promises.mkdir(extractDir, { recursive: true })
+    try {
+      await extractZipSecure(project.uploadPath, extractDir)
+    } catch (err) {
+      // non-fatal for SBOM generation
+    }
   }
 
   // Read package.json

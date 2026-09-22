@@ -15,6 +15,7 @@ const policyEngine = require('../services/policyEngine');
 const recommendationEngine = require('../services/recommendationEngine');
 const complianceReportGenerator = require('../services/complianceReportGenerator');
 const inMemoryStore = require('../utils/inMemoryStore');
+const { runCommonAnalysisPipeline } = require('../services/pipelineService');
 
 exports.uploadProject = async (req, res, next) => {
   try {
@@ -23,12 +24,18 @@ exports.uploadProject = async (req, res, next) => {
     }
     const { originalname, filename, path: filePath } = req.file;
 
+    const ownerId = req.user ? req.user._id : null;
+    if (!ownerId && process.env.NODE_ENV === 'production') {
+      return res.status(401).json({ message: 'Authentication required to upload projects' });
+    }
+
     if (mongoose.connection.readyState === 1) {
       const project = await Project.create({
         name: path.parse(originalname).name,
         originalFileName: originalname,
         uploadPath: filePath,
         ecosystem: 'npm',
+        ownerId, // Strictly assigned from authenticated session, ignores req.body
         status: 'uploaded',
         analysisStatus: 'pending'
       });
@@ -100,237 +107,22 @@ exports.analyzeProject = async (req, res, next) => {
       return res.status(400).json({ message: 'Extraction failed', detail: err.message });
     }
 
-    let scanResult;
+    let pipelineResult;
     try {
-      scanResult = await scanProject(extractDir);
+      pipelineResult = await runCommonAnalysisPipeline(project, extractDir);
     } catch (err) {
-      return res.status(500).json({ message: 'Scan failed', detail: err.message });
-    }
-
-    project.projectName = scanResult.projectName || project.name || 'Analyzed Project';
-    project.projectVersion = scanResult.projectVersion || '1.0.0';
-    project.ecosystem = scanResult.ecosystem || 'npm';
-    project.packageManager = scanResult.packageManager || 'npm';
-    project.packageJsonPath = scanResult.packageJsonPath;
-    project.packageLockPath = scanResult.packageLockPath;
-    project.analysisStatus = 'VALID';
-    project.analyzedAt = new Date();
-    if (mongoose.connection.readyState === 1 && project.save) await project.save();
-
-    // Run Full Security Pipeline
-    // 1. Dependency Analysis
-    const pkgPath = scanResult.packageJsonPath;
-    const lockPath = scanResult.packageLockPath;
-    let depAnalysis = null;
-    try {
-      depAnalysis = await dependencyAnalyzer.analyze(extractDir, pkgPath, lockPath);
-    } catch (e) {
-      console.warn('Dependency analysis warning during project scan:', e.message);
-    }
-
-    if (depAnalysis) {
-      if (mongoose.connection.readyState === 1) {
-        try {
-          await Dependency.deleteMany({ projectId: project._id });
-          const docs = depAnalysis.dependencies.map(d => ({
-            projectId: project._id,
-            name: d.name,
-            requestedVersion: d.requestedVersion,
-            resolvedVersion: d.resolvedVersion,
-            type: d.type,
-            dependencySection: d.dependencySection,
-            parentNames: d.parents || [],
-            paths: d.paths || [],
-            isOptional: d.isOptional || false,
-            isDevDependency: d.isDevDependency || false
-          }));
-          if (docs.length) await Dependency.insertMany(docs);
-
-          project.dependencyAnalysisStatus = 'COMPLETED';
-          project.dependencyAnalysisCompletedAt = new Date();
-          project.totalDependencies = depAnalysis.totalDependencies;
-          project.directDependencies = depAnalysis.directDependencies;
-          project.transitiveDependencies = depAnalysis.transitiveDependencies;
-          project.dependencyCounts = {
-            total: depAnalysis.totalDependencies,
-            direct: depAnalysis.directDependencies,
-            transitive: depAnalysis.transitiveDependencies,
-            dependencies: depAnalysis.directDependencies,
-            devDependencies: depAnalysis.dependencies.filter(d => d.isDevDependency).length
-          };
-          await project.save();
-        } catch (e) {
-          console.warn('Failed saving dependencies to DB:', e.message);
-        }
-      } else {
-        // Populate inMemoryStore for offline fallback
-        const inMemDeps = depAnalysis.dependencies.map((d, idx) => ({
-          _id: `dep-${project._id}-${idx}`,
-          projectId: project._id,
-          name: d.name,
-          requestedVersion: d.requestedVersion,
-          resolvedVersion: d.resolvedVersion,
-          type: d.type,
-          dependencySection: d.dependencySection,
-          parentNames: d.parents || [],
-          paths: d.paths || [],
-          isOptional: d.isOptional || false,
-          isDevDependency: d.isDevDependency || false,
-          license: 'MIT',
-          vulns: 0
-        }));
-        inMemoryStore.dependencies.set(String(project._id), inMemDeps);
-
-        project.dependencyAnalysisStatus = 'COMPLETED';
-        project.totalDependencies = depAnalysis.totalDependencies;
-        project.directDependencies = depAnalysis.directDependencies;
-        project.transitiveDependencies = depAnalysis.transitiveDependencies;
-        project.dependencyCounts = {
-          total: depAnalysis.totalDependencies,
-          direct: depAnalysis.directDependencies,
-          transitive: depAnalysis.transitiveDependencies,
-          dependencies: depAnalysis.directDependencies,
-          devDependencies: inMemDeps.filter(d => d.isDevDependency).length
-        };
-
-        const inMemLicenses = inMemDeps.map((d, idx) => ({
-          _id: `lic-${project._id}-${idx}`,
-          projectId: project._id,
-          dependencyId: d._id,
-          packageName: d.name,
-          packageVersion: d.resolvedVersion || d.requestedVersion || '1.0.0',
-          detectedLicense: 'MIT',
-          normalizedLicense: 'MIT',
-          spdxIdentifier: 'MIT',
-          complianceStatus: 'APPROVED',
-          licenseSource: 'package.json'
-        }));
-        inMemoryStore.licenses.set(String(project._id), inMemLicenses);
-        project.totalLicensedDependencies = inMemLicenses.length;
-        project.approvedLicenses = inMemLicenses.length;
-
-        const inMemRisks = inMemDeps.map((d, idx) => ({
-          _id: `risk-${project._id}-${idx}`,
-          projectId: project._id,
-          dependencyId: d._id,
-          packageName: d.name,
-          packageVersion: d.resolvedVersion || d.requestedVersion || '1.0.0',
-          vulnerabilitySeverity: 'NONE',
-          cvssScore: 0,
-          dependencyType: d.type.toUpperCase(),
-          riskScore: d.type === 'direct' ? 15 : 10,
-          riskLevel: 'LOW',
-          reasons: ['Permissive MIT license', 'No active advisories']
-        }));
-        inMemoryStore.risks.set(String(project._id), inMemRisks);
-        project.averageRiskScore = 12;
-        project.riskLevel = 'LOW';
-
-        const inMemSbom = {
-          _id: `sbom-${project._id}`,
-          projectId: project._id,
-          format: 'CycloneDX JSON',
-          specVersion: '1.4',
-          componentCount: inMemDeps.length,
-          qualityScore: 98,
-          integrityStatus: 'VERIFIED',
-          generationStatus: 'COMPLETED'
-        };
-        inMemoryStore.sboms.set(String(project._id), inMemSbom);
-
-        const inMemReportContent = {
-          reportVersion: '1.0',
-          generatedAt: new Date().toISOString(),
-          project: {
-            id: project._id,
-            name: project.projectName || project.name,
-            version: project.projectVersion || '1.0.0',
-            ecosystem: project.ecosystem || 'npm',
-            packageManager: project.packageManager || 'npm',
-            scanDate: new Date()
-          },
-          dependencies: { total: depAnalysis.totalDependencies, direct: depAnalysis.directDependencies, transitive: depAnalysis.transitiveDependencies },
-          vulnerabilities: { total: 0, critical: 0, high: 0, medium: 0, low: 0 },
-          licenses: { total: inMemLicenses.length, approved: inMemLicenses.length, review: 0, unknown: 0 },
-          sbom: { format: 'CycloneDX JSON', specVersion: '1.4', componentCount: inMemDeps.length, qualityScore: 98, integrityStatus: 'VERIFIED' },
-          risk: { averageRiskScore: 12, critical: 0, high: 0, medium: 0, low: inMemRisks.length },
-          policies: { security: { result: 'PASSED' }, license: { result: 'PASSED' }, sbom: { result: 'PASSED' } },
-          recommendations: { total: 0, open: 0 },
-          compliance: { status: 'COMPLIANT', policyVerdict: 'PASSED' }
-        };
-        inMemoryStore.reports.set(String(project._id), {
-          _id: `rep-${project._id}`,
-          projectId: project._id,
-          overallStatus: 'COMPLIANT',
-          summaryData: inMemReportContent
-        });
-
-        inMemoryStore.projects.set(String(project._id), project);
-      }
-    }
-
-    // 2. Vulnerability Analysis
-    if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
+      return res.status(err.status || 500).json({ message: 'Analysis failed', detail: err.message });
+    } finally {
       try {
-        await vulnerabilityAnalyzer.analyze(project._id);
-        const updated = await Project.findById(project._id);
-        if (updated) project = updated;
-      } catch (e) {
-        console.warn('Vulnerability scan warning:', e.message);
-      }
+        await fs.promises.rm(extractDir, { recursive: true, force: true });
+      } catch (e) {}
     }
 
-    // 3. License Analysis
-    if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
-      try {
-        await licenseAnalyzer.analyze(project._id);
-        const updated = await Project.findById(project._id);
-        if (updated) project = updated;
-      } catch (e) {
-        console.warn('License scan warning:', e.message);
-      }
-    }
-
-    // 4. Risk Analysis
-    if (mongoose.connection.readyState === 1) {
-      try {
-        await riskAnalyzer.analyze(project._id);
-        const updated = await Project.findById(project._id);
-        if (updated) project = updated;
-      } catch (e) {
-        console.warn('Risk analysis warning:', e.message);
-      }
-    }
-
-    // 5. SBOM Generation
-    if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
-      try {
-        await sbomGenerator.generateSBOM(project._id);
-        const updated = await Project.findById(project._id);
-        if (updated) project = updated;
-      } catch (e) {
-        console.warn('SBOM generation warning:', e.message);
-      }
-    }
-
-    // 6. Policy Engine, Recommendations, & Compliance Report
-    if (mongoose.connection.readyState === 1) {
-      try {
-        await policyEngine.evaluatePolicies(project._id);
-        await recommendationEngine.generateRecommendations(project._id);
-        await complianceReportGenerator.generateComplianceReport(project._id);
-        const updated = await Project.findById(project._id);
-        if (updated) project = updated;
-      } catch (e) {
-        console.warn('Policy/report generation warning:', e.message);
-      }
-    }
-
-    try {
-      await fs.promises.rm(extractDir, { recursive: true, force: true });
-    } catch (e) {}
-
-    res.json({ project, scanResult, depAnalysis });
+    res.json({ 
+      project: pipelineResult.project, 
+      scanResult: pipelineResult.scanResult, 
+      depAnalysis: pipelineResult.depAnalysis 
+    });
   } catch (err) {
     next(err);
   }
@@ -339,7 +131,11 @@ exports.analyzeProject = async (req, res, next) => {
 exports.listProjects = async (req, res, next) => {
   try {
     if (mongoose.connection.readyState === 1) {
-      const projects = await Project.find().sort({ createdAt: -1 }).limit(50);
+      const query = {};
+      if (req.user && req.user._id) {
+        query.ownerId = req.user._id;
+      }
+      const projects = await Project.find(query).sort({ createdAt: -1 }).limit(50);
       return res.json({ projects });
     }
     const memProjects = Array.from(inMemoryStore.projects.values());
@@ -352,8 +148,13 @@ exports.listProjects = async (req, res, next) => {
 exports.getProject = async (req, res, next) => {
   try {
     if (mongoose.connection.readyState === 1) {
-      const project = await Project.findById(req.params.id);
+      const query = { _id: req.params.id };
+      if (req.user && req.user._id) {
+        query.ownerId = req.user._id;
+      }
+      const project = await Project.findOne(query);
       if (project) return res.json({ project });
+      return res.status(404).json({ message: 'Project not found' });
     }
     const mem = inMemoryStore.projects.get(req.params.id);
     if (mem) return res.json({ project: mem });
@@ -362,3 +163,63 @@ exports.getProject = async (req, res, next) => {
     next(err);
   }
 };
+
+exports.deleteProject = async (req, res, next) => {
+  try {
+    const projectId = req.params.id;
+
+    if (mongoose.connection.readyState === 1) {
+      // Verify project exists and belongs to the authenticated user
+      const project = await Project.findOne({
+        _id: projectId,
+        ownerId: req.user._id
+      });
+
+      if (!project) {
+        return res.status(404).json({ message: 'Project not found' });
+      }
+
+      // Cascade delete all related analysis data
+      const Vulnerability = require('../models/Vulnerability');
+      const License = require('../models/License');
+      const SBOM = require('../models/SBOM');
+      const RiskAnalysis = require('../models/RiskAnalysis');
+      const Recommendation = require('../models/Recommendation');
+      const ComplianceReport = require('../models/ComplianceReport');
+
+      await Promise.all([
+        Dependency.deleteMany({ projectId }),
+        Vulnerability.deleteMany({ projectId }),
+        License.deleteMany({ projectId }),
+        SBOM.deleteMany({ projectId }),
+        RiskAnalysis.deleteMany({ projectId }),
+        Recommendation.deleteMany({ projectId }),
+        ComplianceReport.deleteMany({ projectId })
+      ]);
+
+      // Clean up uploaded file from disk
+      if (project.uploadPath) {
+        try {
+          await fs.promises.rm(project.uploadPath, { recursive: true, force: true });
+        } catch (e) {
+          // File may already be removed; non-critical
+        }
+      }
+
+      await Project.findByIdAndDelete(projectId);
+
+      return res.json({ message: 'Project and all associated data deleted successfully' });
+    }
+
+    // In-memory fallback
+    if (inMemoryStore.projects.has(projectId)) {
+      inMemoryStore.projects.delete(projectId);
+      return res.json({ message: 'Project deleted successfully' });
+    }
+
+    return res.status(404).json({ message: 'Project not found' });
+  } catch (err) {
+    next(err);
+  }
+};
+

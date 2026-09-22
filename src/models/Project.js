@@ -2,6 +2,15 @@ const mongoose = require('mongoose');
 
 const ProjectSchema = new mongoose.Schema({
   name: { type: String, required: true },
+  ownerId: { 
+    type: mongoose.Schema.Types.ObjectId, 
+    ref: 'User', 
+    required: function() {
+      // Required in production, optional only during migration/initialization
+      return process.env.ALLOW_ANONYMOUS_PROJECTS !== 'true' && process.env.NODE_ENV === 'production';
+    },
+    index: true 
+  },
   originalFileName: { type: String },
   ecosystem: { type: String, default: 'npm' },
   packageManager: { type: String },
@@ -50,7 +59,25 @@ const ProjectSchema = new mongoose.Schema({
   lowRiskCount: { type: Number, default: 0 },
   unknownRiskCount: { type: Number, default: 0 },
   averageRiskScore: { type: Number },
+  sourceType: { 
+    type: String, 
+    enum: ['upload', 'github'], 
+    default: 'upload',
+    index: true
+  },
+  github: {
+    repositoryUrl: { type: String },
+    owner: { type: String },
+    name: { type: String },
+    branch: { type: String },
+    commitSha: { type: String },
+    defaultBranch: { type: String },
+    fetchedAt: { type: Date }
+  },
   createdAt: { type: Date, default: Date.now }
 });
+
+ProjectSchema.index({ ownerId: 1, createdAt: -1 });
+ProjectSchema.index({ ownerId: 1, 'github.repositoryUrl': 1, 'github.commitSha': 1 });
 
 module.exports = mongoose.model('Project', ProjectSchema);

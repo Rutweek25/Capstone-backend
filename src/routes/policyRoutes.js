@@ -1,13 +1,17 @@
-const express = require('express')
-const router = express.Router()
-const policyController = require('../controllers/policyController')
+const express = require('express');
+const router = express.Router();
+const policyController = require('../controllers/policyController');
+const { requireAuth } = require('../middleware/authMiddleware');
+const { authorizeProject } = require('../middleware/projectAuthMiddleware');
 
-router.post('/projects/:id/policies/evaluate', policyController.evaluatePolicies)
-router.get('/projects/:id/policies/results', policyController.getPolicyResults)
-router.get('/projects/:id/policies', policyController.getPolicies)
+// Project-specific policy evaluation & results
+router.post('/projects/:id/policies/evaluate', requireAuth, authorizeProject, policyController.evaluatePolicies);
+router.get('/projects/:id/policies/results', requireAuth, authorizeProject, policyController.getPolicyResults);
+router.get('/projects/:id/policies', requireAuth, authorizeProject, policyController.getPolicies);
 
-router.post('/policies', policyController.createPolicy)
-router.put('/policies/:id', policyController.updatePolicy)
-router.delete('/policies/:id', policyController.deletePolicy)
+// Policy definitions (requires authentication)
+router.post('/policies', requireAuth, policyController.createPolicy);
+router.put('/policies/:id', requireAuth, policyController.updatePolicy);
+router.delete('/policies/:id', requireAuth, policyController.deletePolicy);
 
-module.exports = router
+module.exports = router;
