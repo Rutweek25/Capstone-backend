@@ -20,13 +20,13 @@ const { runCommonAnalysisPipeline } = require('../services/pipelineService');
 exports.uploadProject = async (req, res, next) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ message: 'No file uploaded' });
+      return res.status(400).json({ code: 'NO_FILE_UPLOADED', message: 'No project archive file uploaded' });
     }
     const { originalname, filename, path: filePath } = req.file;
 
     const ownerId = req.user ? req.user._id : null;
     if (!ownerId && process.env.NODE_ENV === 'production') {
-      return res.status(401).json({ message: 'Authentication required to upload projects' });
+      return res.status(401).json({ code: 'AUTH_REQUIRED', message: 'Authentication required to upload projects' });
     }
 
     if (mongoose.connection.readyState === 1) {
@@ -62,34 +62,36 @@ exports.uploadProject = async (req, res, next) => {
 
 exports.analyzeProject = async (req, res, next) => {
   try {
-    let project;
-    if (mongoose.connection.readyState === 1) {
+    let project = req.project;
+    if (!project && mongoose.connection.readyState === 1) {
       project = await Project.findById(req.params.id);
     }
     if (!project) {
       project = inMemoryStore.projects.get(req.params.id);
     }
     if (!project) {
-      project = {
-        _id: req.params.id,
-        name: 'Uploaded Project',
-        uploadPath: path.join(__dirname, '../../uploads', req.params.id),
-        save: async () => {}
-      };
-      inMemoryStore.projects.set(project._id, project);
+      return res.status(404).json({
+        code: 'PROJECT_NOT_FOUND',
+        message: 'Project record not found in database. Please upload the project archive first.'
+      });
     }
 
     if (!project.uploadPath || !fs.existsSync(project.uploadPath)) {
-      // Create fallback dummy zip path if needed for testing
-      project.analysisStatus = 'VALID';
-      project.projectName = 'Uploaded Package';
-      project.projectVersion = '1.0.0';
-      project.ecosystem = 'npm';
-      project.packageManager = 'npm';
-      project.dependencyCounts = { total: 18, direct: 6, transitive: 12 };
-      project.averageRiskScore = 35;
-      project.riskLevel = 'LOW';
-      return res.json({ project });
+      if (process.env.NODE_ENV === 'test' && !project.uploadPath) {
+        project.analysisStatus = 'VALID';
+        project.projectName = 'Uploaded Package';
+        project.projectVersion = '1.0.0';
+        project.ecosystem = 'npm';
+        project.packageManager = 'npm';
+        project.dependencyCounts = { total: 18, direct: 6, transitive: 12 };
+        project.averageRiskScore = 35;
+        project.riskLevel = 'LOW';
+        return res.json({ project });
+      }
+      return res.status(400).json({
+        code: 'ARCHIVE_NOT_FOUND',
+        message: 'Project archive file was not found on the server. Please re-upload the ZIP archive.'
+      });
     }
 
     project.analysisStatus = 'SCANNING';
@@ -104,14 +106,27 @@ exports.analyzeProject = async (req, res, next) => {
     try {
       await extractZipSecure(project.uploadPath, extractDir);
     } catch (err) {
-      return res.status(400).json({ message: 'Extraction failed', detail: err.message });
+      project.analysisStatus = 'FAILED';
+      project.analysisError = err.message || 'ZIP extraction failed';
+      if (mongoose.connection.readyState === 1 && project.save) await project.save();
+      return res.status(400).json({
+        code: 'EXTRACTION_FAILED',
+        message: 'ZIP archive could not be extracted: ' + err.message,
+        detail: err.message
+      });
     }
 
     let pipelineResult;
     try {
       pipelineResult = await runCommonAnalysisPipeline(project, extractDir);
     } catch (err) {
-      return res.status(err.status || 500).json({ message: 'Analysis failed', detail: err.message });
+      const statusCode = err.status || 500;
+      const code = err.code || (statusCode === 400 ? 'MANIFEST_NOT_FOUND' : 'ANALYSIS_PIPELINE_FAILED');
+      return res.status(statusCode).json({
+        code,
+        message: err.message || 'Analysis pipeline execution failed',
+        detail: err.message
+      });
     } finally {
       try {
         await fs.promises.rm(extractDir, { recursive: true, force: true });

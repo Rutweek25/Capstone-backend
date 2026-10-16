@@ -16,9 +16,39 @@ describe('projectScanner', () => {
     expect(res.dependencyCounts.dependencies).toBe(1)
   })
 
-  test('missing package.json returns invalid', async () => {
+  test('missing package.json returns invalid with descriptive error', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sdscc-'))
     const res = await scanProject(tmp)
     expect(res.status).toBe('INVALID')
+    expect(res.error).toContain('package.json not found')
+  })
+
+  test('nested project directory with package.json and package-lock.json is properly discovered', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sdscc-'))
+    const nested = path.join(tmp, 'my-nested-service', 'inner-folder')
+    await fs.promises.mkdir(nested, { recursive: true })
+    await fs.promises.writeFile(path.join(nested, 'package.json'), JSON.stringify({
+      name: 'nested-service',
+      version: '2.1.0',
+      dependencies: { express: '^4.18.2' }
+    }))
+    await fs.promises.writeFile(path.join(nested, 'package-lock.json'), JSON.stringify({
+      name: 'nested-service',
+      lockfileVersion: 2
+    }))
+
+    const res = await scanProject(tmp)
+    expect(res.status).toBe('VALID')
+    expect(res.projectName).toBe('nested-service')
+    expect(res.projectVersion).toBe('2.1.0')
+    expect(res.packageLockPath).toBe(path.join(nested, 'package-lock.json'))
+  })
+
+  test('invalid JSON in package.json returns invalid status and descriptive error', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sdscc-'))
+    await fs.promises.writeFile(path.join(tmp, 'package.json'), '{ broken json syntax')
+    const res = await scanProject(tmp)
+    expect(res.status).toBe('INVALID')
+    expect(res.error).toContain('invalid JSON format')
   })
 })

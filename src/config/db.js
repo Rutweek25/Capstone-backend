@@ -151,10 +151,7 @@ const connectDB = async () => {
         message: errorMsg
       };
       isConnecting = false;
-      // In development, don't crash — let the server stay alive so
-      // the developer can fix .env or whitelist their IP without
-      // triggering a nodemon crash loop.
-      return;
+      throw new Error(errorMsg);
     }
 
     // 4. Development-only MongoMemoryServer fallback

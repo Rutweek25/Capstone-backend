@@ -28,9 +28,13 @@ async function extractZipSecure(zipPath, destDir, options = {}) {
     entryCount++
     if (entryCount > maxEntries) throw new Error('Archive has too many entries')
 
-    const entryPath = entry.path.replace(/\\/g, '/')
-    // Prevent absolute paths
-    if (path.isAbsolute(entryPath)) throw new Error('Archive contains absolute paths')
+    let entryPath = entry.path.replace(/\\/g, '/')
+    // Prevent drive-letter paths (e.g. C:/) and UNC network paths
+    if (/^[a-zA-Z]:/.test(entryPath) || entryPath.startsWith('//')) {
+      throw new Error('Archive contains absolute paths')
+    }
+    // Strip leading relative/root slashes safely
+    entryPath = entryPath.replace(/^(\.\/|\/)+/, '')
 
     const normalizedTarget = path.normalize(path.join(destDir, entryPath))
 
@@ -41,7 +45,7 @@ async function extractZipSecure(zipPath, destDir, options = {}) {
       throw new Error('Archive entry attempts path traversal')
     }
 
-    if (entry.type === 'Directory') {
+    if (entry.type === 'Directory' || entryPath.endsWith('/')) {
       await ensureDir(targetResolved)
       continue
     }

@@ -34,6 +34,7 @@ async function runCommonAnalysisPipeline(project, workspaceDir) {
     if (mongoose.connection.readyState === 1 && project.save) await project.save();
     const err = new Error(scanResult.error || 'No supported dependency manifest found');
     err.status = 400;
+    err.code = 'MANIFEST_NOT_FOUND';
     throw err;
   }
 
