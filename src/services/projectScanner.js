@@ -44,7 +44,14 @@ async function findPackageJson(startDir) {
   return null
 }
 
-async function findPackageLock(startDir) {
+async function findPackageLock(startDir, preferredDir = null) {
+  if (preferredDir) {
+    const directCandidate = path.join(preferredDir, 'package-lock.json')
+    try {
+      await fs.promises.access(directCandidate)
+      return directCandidate
+    } catch (e) {}
+  }
   const candidate = path.join(startDir, 'package-lock.json')
   try {
     await fs.promises.access(candidate)
@@ -83,17 +90,23 @@ async function scanProject(extractedDir) {
 
   const pkgPath = await findPackageJson(extractedDir)
   if (!pkgPath) {
-    return { status: 'INVALID', error: 'package.json not found' }
+    return {
+      status: 'INVALID',
+      error: 'Uploaded archive does not contain a supported project manifest (package.json not found). Please ensure your ZIP archive includes package.json at the root or within a project folder.'
+    }
   }
 
   let pkg
   try {
     pkg = await readJsonSafe(pkgPath)
   } catch (err) {
-    return { status: 'INVALID', error: 'package.json invalid' }
+    return {
+      status: 'INVALID',
+      error: 'The package.json manifest could not be parsed: invalid JSON format.'
+    }
   }
 
-  const lockPath = await findPackageLock(extractedDir)
+  const lockPath = await findPackageLock(extractedDir, path.dirname(pkgPath))
 
   const dependencyCounts = summarizeDeps(pkg)
 

@@ -30,6 +30,12 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 
+// Security headers: Support Google Identity Services popup auth flow cleanly
+app.use((req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
+
 // Connect DB (Tests manage their own in-memory database)
 if (process.env.NODE_ENV !== 'test') {
   connectDB().catch((err) => {
