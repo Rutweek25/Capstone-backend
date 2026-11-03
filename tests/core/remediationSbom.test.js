@@ -15,6 +15,15 @@ describe('minimal safe version (fixed-point iteration)', () => {
     ]
     expect(minimalSafeVersion('1.1.5', findings).version).toBe('1.3.1')
   })
+  test('chains of adjacent intervals across advisories terminate at the minimal safe version', () => {
+    const findings = [
+      f('A', [{ introduced: '1.0.0', fixed: '1.1.0' }, { introduced: '1.1.0', fixed: '1.3.0' }]),
+      f('B', [{ introduced: '1.2.0', fixed: '1.4.0' }])
+    ]
+    const r = minimalSafeVersion('1.0.5', findings)
+    expect(r.version).toBe('1.4.0')
+    expect(r.iterations).toBe(3)
+  })
   test('no fixed release -> null', () => {
     expect(minimalSafeVersion('2.0.0', [f('C', [{ introduced: '0', fixed: null, lastAffected: null }])]).version).toBeNull()
   })

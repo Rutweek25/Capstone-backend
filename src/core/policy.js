@@ -94,7 +94,7 @@ function evaluate(ctx, rules = DEFAULT_RULES) {
       value = src ? src[r.field] : undefined
       if (value === undefined || value === null) {
         // fail-closed: missing evidence for a scalar rule can never yield PASS
-        const v = r.target === 'evidence' ? 'PASS' : 'REVIEW'
+        const v = 'REVIEW'
         trace.push({ ruleId: r.id, category: r.category, verdict: v, value: null, threshold: r.threshold, note: 'evidence unavailable' })
         overall = join(overall, v)
         cats[r.category] = join(cats[r.category] || 'PASS', v)

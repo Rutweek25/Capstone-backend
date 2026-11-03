@@ -7,30 +7,31 @@
  *   s_f   CVSS base score in [0,10] (computed from the vector; band midpoint if only a
  *         qualitative rating exists; flagged as imputed)
  *   ε(c)  exposure in (0,1]:
- *           ε(c) = min{ 1, ω(scope_c) · [ρ + (1-ρ)·δ^(d_c - 1)] · min(1 + η·log10 π_c, μ) }
+ *           ε(c) = min{ 1, ω(scope_c) · [φ + (1-φ)·δ^(d_c - 1)] · min(1 + η·log10 π_c, γ) }
  *         with d_c the shortest dependency depth, π_c the number of root paths
  *   CSR_f = 10 · s_f · ε(c)                                   ∈ [0,100]
- *   RP_f  = CSR_f · (1 + κ·a_f),  a_f ∈ {1 non-breaking fix, ½ breaking fix, 0 no fix}
+ *   RP_f  = CSR_f · (1 + θ·a_f),  a_f ∈ {1 non-breaking fix, ½ breaking fix, 0 no fix}
  *
  * Properties (proved in the paper): range; monotone in severity and in exposure;
  * calibrated at the root (direct production dependency: CSR = 10·CVSS, so CSR bands equal
- * CVSS bands); bounded attenuation (CSR ≥ 10·ω·ρ·s: runtime findings at most one qualitative
+ * CVSS bands); bounded attenuation (CSR ≥ 10·ω·φ·s: runtime findings at most one qualitative
  * band below CVSS, build-time findings at most two); severity dominance within a scope;
  * licence status does not leak into security risk (v1 mixed them).
  */
 
 // Runtime scopes (prod, peer, optional: installed and loadable at run time) keep full weight;
-// build-time scopes (dev, devOptional) are attenuated. With ρ = 0.8 this yields the bounded-
-// attenuation guarantees: runtime findings lose at most one CVSS band, build-time findings at
-// most two (ω_dev·ρ = 0.48 ≥ 40/90 keeps every CVSS-critical dev finding at MEDIUM or above).
+// build-time scopes (dev, devOptional) are attenuated. With φ = 0.8 this yields the bounded-
+// attenuation guarantees: runtime findings lose at most one CVSS band (ω·φ = 0.8 ≥ 7/9),
+// build-time findings at most two (ω_dev·φ = 0.48 ≥ 4/9 keeps every CVSS-critical dev finding at
+// MEDIUM or above). Symbols follow the paper (Section V-D).
 const DEFAULT_PARAMS = Object.freeze({
   scopeWeight: Object.freeze({ prod: 1.0, peer: 1.0, optional: 1.0, devOptional: 0.6, dev: 0.6 }),
   depthDecay: 0.85, // δ
-  depthFloor: 0.8, // ρ
+  depthFloor: 0.8, // φ
   multiplicity: 0.05, // η
-  multiplicityCap: 1.2, // μ
+  multiplicityCap: 1.2, // γ
   imputedUnknownScore: 5.5, // used when an advisory carries no severity at all
-  actionabilityBoost: 0.2 // κ
+  actionabilityBoost: 0.2 // θ
 })
 
 function band(score) {

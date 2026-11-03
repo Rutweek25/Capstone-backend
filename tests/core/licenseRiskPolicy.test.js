@@ -111,6 +111,10 @@ describe('policy lattice', () => {
     expect(r.overall).toBe('REVIEW')
     expect(policy.complianceStatus(r, true)).toBe('ANALYSIS_INCOMPLETE')
   })
+  test('fail-closed: absent evidence objects yield REVIEW, never PASS', () => {
+    expect(policy.evaluate({ findings: [], licenses: [] }).overall).toBe('REVIEW')
+    expect(policy.evaluate({ ...base, findings: [], evidence: undefined }).overall).toBe('REVIEW')
+  })
   test('organisation rules override or disable defaults', () => {
     const rules = policy.mergeRules([{ category: 'SECURITY', rules: [{ id: 'SEC-003', enabled: false }, { id: 'ORG-1', target: 'findings', where: { scope: 'prod' }, aggregate: 'count', op: '>=', threshold: 50, verdict: 'REVIEW' }] }])
     expect(rules.find(r => r.id === 'SEC-003')).toBeUndefined()

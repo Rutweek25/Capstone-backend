@@ -24,7 +24,10 @@ const EFFORT = { LOCK_REFRESH: 1, DIRECT_BUMP: 2, OVERRIDE: 3, MANUAL: 3, NO_FIX
 function minimalSafeVersion(current, findings) {
   if (!semver.valid(current, { loose: true })) return { version: null, reason: 'installed version is not semver' }
   let cand = current
-  for (let iter = 0; iter <= findings.length + 1; iter++) {
+  // every iteration leaves at least one affected interval for good (the candidate strictly
+  // increases past its upper bound), so |intervals| + 1 iterations always suffice
+  const bound = findings.reduce((a, f) => a + (f.affectedRanges || []).length, 0) + 1
+  for (let iter = 0; iter <= bound; iter++) {
     const blocking = findings.filter(f => inIntervals(cand, { intervals: f.affectedRanges || [], versions: f.affectedVersions || [] }))
     if (!blocking.length) return { version: cand, iterations: iter }
     let next = null
