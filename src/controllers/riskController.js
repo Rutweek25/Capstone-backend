@@ -6,7 +6,7 @@ const Project = require('../models/Project')
 exports.analyzeRisk = async (req, res, next) => {
   try {
     if (mongoose.connection.readyState !== 1) {
-      return res.json({ success: true, summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, unknown: 0, averageRiskScore: 0 } })
+      return res.status(503).json({ message: 'Database unavailable: analysis results cannot be computed or persisted (fail-closed).' })
     }
     const projectId = req.params.id
     const project = await Project.findById(projectId)

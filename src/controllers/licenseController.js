@@ -6,7 +6,7 @@ const { analyze } = require('../services/licenseAnalyzer')
 exports.analyzeLicenses = async (req, res, next) => {
   try {
     if (mongoose.connection.readyState !== 1) {
-      return res.json({ success: true, summary: { totalDependencies: 0, detected: 0, unknown: 0, approved: 0, review: 0 } })
+      return res.status(503).json({ message: 'Database unavailable: analysis results cannot be computed or persisted (fail-closed).' })
     }
     const projectId = req.params.id
     const project = await Project.findById(projectId)

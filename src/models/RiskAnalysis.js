@@ -16,6 +16,21 @@ const RiskAnalysisSchema = new mongoose.Schema({
   riskLevel: { type: String },
   priority: { type: Number },
   reasons: { type: [String], default: [] },
+  // ---- SDSCC v2 (CSR-2.0) fields
+  modelVersion: { type: String },
+  scope: { type: String },
+  depth: { type: Number },
+  pathCount: { type: String },
+  exposure: { type: Number },
+  cvssBand: { type: String },
+  remediationPriority: { type: Number },
+  fixability: { type: String },
+  safeVersion: { type: String },
+  upgradeType: { type: String },
+  breaking: { type: Boolean },
+  introducers: { type: [String], default: [] },
+  severityImputed: { type: Boolean, default: false },
+  malicious: { type: Boolean, default: false },
   calculatedAt: { type: Date, default: Date.now }
 })
 

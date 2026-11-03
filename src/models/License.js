@@ -10,7 +10,15 @@ const LicenseSchema = new mongoose.Schema({
   spdxIdentifier: { type: mongoose.Schema.Types.Mixed },
   licenseSource: { type: String },
   detectionStatus: { type: String, enum: ['DETECTED','UNKNOWN','CONFLICTING'], default: 'UNKNOWN' },
-  complianceStatus: { type: String, enum: ['APPROVED','REVIEW','UNKNOWN'], default: 'UNKNOWN' },
+  complianceStatus: { type: String, enum: ['APPROVED','REVIEW','UNKNOWN','REJECTED'], default: 'UNKNOWN' },
+  // ---- SDSCC v2 fields
+  componentKey: { type: String, index: true },
+  expression: { type: String },
+  normalizationStatus: { type: String },
+  category: { type: String },
+  verdict: { type: String, enum: ['PASS', 'REVIEW', 'FAIL'] },
+  effectiveLicense: { type: String },
+  scope: { type: String },
   licenseText: { type: String },
   retrievedAt: { type: Date, default: Date.now }
 })

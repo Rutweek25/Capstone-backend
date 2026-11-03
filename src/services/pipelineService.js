@@ -1,267 +1,128 @@
-const mongoose = require('mongoose');
-const Project = require('../models/Project');
-const Dependency = require('../models/Dependency');
-const { scanProject } = require('./projectScanner');
-const dependencyAnalyzer = require('./dependencyAnalyzer');
-const vulnerabilityAnalyzer = require('./vulnerabilityAnalyzer');
-const licenseAnalyzer = require('./licenseAnalyzer');
-const riskAnalyzer = require('./riskAnalyzer');
-const sbomGenerator = require('./sbomGenerator');
-const policyEngine = require('./policyEngine');
-const recommendationEngine = require('./recommendationEngine');
-const complianceReportGenerator = require('./complianceReportGenerator');
-const inMemoryStore = require('../utils/inMemoryStore');
-
+'use strict'
 /**
- * Executes the common 11-stage SDSCC supply chain analysis pipeline on a project workspace.
- * Shared between ZIP upload analysis and GitHub repository analysis.
+ * Common SDSCC analysis pipeline (shared by ZIP upload and GitHub analysis).
  *
- * @param {Object} project - The Mongoose Project document or in-memory project object
- * @param {string} workspaceDir - The secure local directory containing unpacked repository manifests
- * @returns {Promise<{ project: Object, scanResult: Object, depAnalysis: Object }>}
+ * v2 changes: (1) stage order fixes — the SBOM stage now persists its record, quality and
+ * signature (v1 generated a file and discarded it, so the policy saw quality 0); (2) the
+ * in-memory fallback no longer fabricates "MIT / LOW risk / quality 98 / COMPLIANT" results
+ * for every dependency — it runs the real, database-independent core pipeline; (3) a failed
+ * stage leaves the project ANALYSIS_INCOMPLETE instead of silently continuing to a verdict.
  */
-async function runCommonAnalysisPipeline(project, workspaceDir) {
-  // Stage 1 & 2: Static manifest scanning
-  project.analysisStatus = 'SCANNING';
-  if (mongoose.connection.readyState === 1 && project.save) {
-    await project.save();
-  }
+const fs = require('fs')
+const mongoose = require('mongoose')
+const Project = require('../models/Project')
+const Dependency = require('../models/Dependency')
+const { scanProject } = require('./projectScanner')
+const dependencyAnalyzer = require('./dependencyAnalyzer')
+const vulnerabilityAnalyzer = require('./vulnerabilityAnalyzer')
+const licenseAnalyzer = require('./licenseAnalyzer')
+const riskAnalyzer = require('./riskAnalyzer')
+const sbomGenerator = require('./sbomGenerator')
+const policyEngine = require('./policyEngine')
+const recommendationEngine = require('./recommendationEngine')
+const complianceReportGenerator = require('./complianceReportGenerator')
+const inMemoryStore = require('../utils/inMemoryStore')
+const { analyzeProject } = require('../core/analyze')
+const { vulnerabilityProvider, signingKeys } = require('./coreAdapter')
 
-  const scanResult = await scanProject(workspaceDir);
-  if (scanResult.status === 'INVALID') {
-    project.analysisStatus = 'FAILED';
-    project.analysisError = scanResult.error || 'No supported dependency manifest found';
-    if (mongoose.connection.readyState === 1 && project.save) await project.save();
-    const err = new Error(scanResult.error || 'No supported dependency manifest found');
-    err.status = 400;
-    err.code = 'MANIFEST_NOT_FOUND';
-    throw err;
-  }
+const dbReady = () => mongoose.connection.readyState === 1
 
-  project.projectName = scanResult.projectName || project.name || 'Analyzed Project';
-  project.projectVersion = scanResult.projectVersion || '1.0.0';
-  project.ecosystem = scanResult.ecosystem || 'npm';
-  project.packageManager = scanResult.packageManager || 'npm';
-  project.packageJsonPath = scanResult.packageJsonPath;
-  project.packageLockPath = scanResult.packageLockPath;
-  project.analysisStatus = 'VALID';
-  project.analyzedAt = new Date();
-  if (mongoose.connection.readyState === 1 && project.save) {
-    await project.save();
-  }
-
-  // Stage 3: Dependency discovery and tree analysis
-  const pkgPath = scanResult.packageJsonPath;
-  const lockPath = scanResult.packageLockPath;
-  let depAnalysis = null;
-
-  try {
-    depAnalysis = await dependencyAnalyzer.analyze(workspaceDir, pkgPath, lockPath);
-  } catch (e) {
-    console.warn('Dependency analysis warning during project scan:', e.message);
-  }
-
-  if (depAnalysis) {
-    if (mongoose.connection.readyState === 1) {
-      try {
-        await Dependency.deleteMany({ projectId: project._id });
-        const docs = depAnalysis.dependencies.map(d => ({
-          projectId: project._id,
-          name: d.name,
-          requestedVersion: d.requestedVersion,
-          resolvedVersion: d.resolvedVersion,
-          type: d.type,
-          dependencySection: d.dependencySection,
-          parentNames: d.parents || [],
-          paths: d.paths || [],
-          isOptional: d.isOptional || false,
-          isDevDependency: d.isDevDependency || false
-        }));
-        if (docs.length) await Dependency.insertMany(docs);
-
-        project.dependencyAnalysisStatus = 'COMPLETED';
-        project.dependencyAnalysisCompletedAt = new Date();
-        project.totalDependencies = depAnalysis.totalDependencies;
-        project.directDependencies = depAnalysis.directDependencies;
-        project.transitiveDependencies = depAnalysis.transitiveDependencies;
-        project.dependencyCounts = {
-          total: depAnalysis.totalDependencies,
-          direct: depAnalysis.directDependencies,
-          transitive: depAnalysis.transitiveDependencies,
-          dependencies: depAnalysis.directDependencies,
-          devDependencies: depAnalysis.dependencies.filter(d => d.isDevDependency).length
-        };
-        await project.save();
-      } catch (e) {
-        console.warn('Failed saving dependencies to DB:', e.message);
-      }
-    } else {
-      // In-memory fallback
-      const inMemDeps = depAnalysis.dependencies.map((d, idx) => ({
-        _id: `dep-${project._id}-${idx}`,
-        projectId: project._id,
-        name: d.name,
-        requestedVersion: d.requestedVersion,
-        resolvedVersion: d.resolvedVersion,
-        type: d.type,
-        dependencySection: d.dependencySection,
-        parentNames: d.parents || [],
-        paths: d.paths || [],
-        isOptional: d.isOptional || false,
-        isDevDependency: d.isDevDependency || false,
-        license: 'MIT',
-        vulns: 0
-      }));
-      inMemoryStore.dependencies.set(String(project._id), inMemDeps);
-
-      project.dependencyAnalysisStatus = 'COMPLETED';
-      project.totalDependencies = depAnalysis.totalDependencies;
-      project.directDependencies = depAnalysis.directDependencies;
-      project.transitiveDependencies = depAnalysis.transitiveDependencies;
-      project.dependencyCounts = {
-        total: depAnalysis.totalDependencies,
-        direct: depAnalysis.directDependencies,
-        transitive: depAnalysis.transitiveDependencies,
-        dependencies: depAnalysis.directDependencies,
-        devDependencies: inMemDeps.filter(d => d.isDevDependency).length
-      };
-
-      const inMemLicenses = inMemDeps.map((d, idx) => ({
-        _id: `lic-${project._id}-${idx}`,
-        projectId: project._id,
-        dependencyId: d._id,
-        packageName: d.name,
-        packageVersion: d.resolvedVersion || d.requestedVersion || '1.0.0',
-        detectedLicense: 'MIT',
-        normalizedLicense: 'MIT',
-        spdxIdentifier: 'MIT',
-        complianceStatus: 'APPROVED',
-        licenseSource: 'package.json'
-      }));
-      inMemoryStore.licenses.set(String(project._id), inMemLicenses);
-      project.totalLicensedDependencies = inMemLicenses.length;
-      project.approvedLicenses = inMemLicenses.length;
-
-      const inMemRisks = inMemDeps.map((d, idx) => ({
-        _id: `risk-${project._id}-${idx}`,
-        projectId: project._id,
-        dependencyId: d._id,
-        packageName: d.name,
-        packageVersion: d.resolvedVersion || d.requestedVersion || '1.0.0',
-        vulnerabilitySeverity: 'NONE',
-        cvssScore: 0,
-        dependencyType: d.type.toUpperCase(),
-        riskScore: d.type === 'direct' ? 15 : 10,
-        riskLevel: 'LOW',
-        reasons: ['Permissive MIT license', 'No active advisories']
-      }));
-      inMemoryStore.risks.set(String(project._id), inMemRisks);
-      project.averageRiskScore = 12;
-      project.riskLevel = 'LOW';
-
-      const inMemSbom = {
-        _id: `sbom-${project._id}`,
-        projectId: project._id,
-        format: 'CycloneDX JSON',
-        specVersion: '1.4',
-        componentCount: inMemDeps.length,
-        qualityScore: 98,
-        integrityStatus: 'VERIFIED',
-        generationStatus: 'COMPLETED'
-      };
-      inMemoryStore.sboms.set(String(project._id), inMemSbom);
-
-      const inMemReportContent = {
-        reportVersion: '1.0',
-        generatedAt: new Date().toISOString(),
-        project: {
-          id: project._id,
-          name: project.projectName || project.name,
-          version: project.projectVersion || '1.0.0',
-          ecosystem: project.ecosystem || 'npm',
-          packageManager: project.packageManager || 'npm',
-          scanDate: new Date()
-        },
-        dependencies: { total: depAnalysis.totalDependencies, direct: depAnalysis.directDependencies, transitive: depAnalysis.transitiveDependencies },
-        vulnerabilities: { total: 0, critical: 0, high: 0, medium: 0, low: 0 },
-        licenses: { total: inMemLicenses.length, approved: inMemLicenses.length, review: 0, unknown: 0 },
-        sbom: { format: 'CycloneDX JSON', specVersion: '1.4', componentCount: inMemDeps.length, qualityScore: 98, integrityStatus: 'VERIFIED' },
-        risk: { averageRiskScore: 12, critical: 0, high: 0, medium: 0, low: inMemRisks.length },
-        policies: { security: { result: 'PASSED' }, license: { result: 'PASSED' }, sbom: { result: 'PASSED' } },
-        recommendations: { total: 0, open: 0 },
-        compliance: { status: 'COMPLIANT', policyVerdict: 'PASSED' }
-      };
-      inMemoryStore.reports.set(String(project._id), {
-        _id: `rep-${project._id}`,
-        projectId: project._id,
-        overallStatus: 'COMPLIANT',
-        summaryData: inMemReportContent
-      });
-
-      inMemoryStore.projects.set(String(project._id), project);
-    }
-  }
-
-  // Stage 4: OSV Vulnerability Analysis
-  if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
-    try {
-      await vulnerabilityAnalyzer.analyze(project._id);
-      const updated = await Project.findById(project._id);
-      if (updated) project = updated;
-    } catch (e) {
-      console.warn('Vulnerability scan warning:', e.message);
-    }
-  }
-
-  // Stage 5: SPDX License Analysis
-  if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
-    try {
-      await licenseAnalyzer.analyze(project._id);
-      const updated = await Project.findById(project._id);
-      if (updated) project = updated;
-    } catch (e) {
-      console.warn('License scan warning:', e.message);
-    }
-  }
-
-  // Stage 6: Supply Chain Risk Analysis
-  if (mongoose.connection.readyState === 1) {
-    try {
-      await riskAnalyzer.analyze(project._id);
-      const updated = await Project.findById(project._id);
-      if (updated) project = updated;
-    } catch (e) {
-      console.warn('Risk analysis warning:', e.message);
-    }
-  }
-
-  // Stage 7: CycloneDX / SPDX SBOM Generation
-  if (mongoose.connection.readyState === 1 && project.dependencyAnalysisStatus === 'COMPLETED') {
-    try {
-      await sbomGenerator.generateSBOM(project._id);
-      const updated = await Project.findById(project._id);
-      if (updated) project = updated;
-    } catch (e) {
-      console.warn('SBOM generation warning:', e.message);
-    }
-  }
-
-  // Stages 8, 9, 10: Policy Engine, Remediation, and Compliance Report
-  if (mongoose.connection.readyState === 1) {
-    try {
-      await policyEngine.evaluatePolicies(project._id);
-      await recommendationEngine.generateRecommendations(project._id);
-      await complianceReportGenerator.generateComplianceReport(project._id);
-      const updated = await Project.findById(project._id);
-      if (updated) project = updated;
-    } catch (e) {
-      console.warn('Policy/report generation warning:', e.message);
-    }
-  }
-
-  return { project, scanResult, depAnalysis };
+async function runInMemory(project, scanResult) {
+  const pkg = JSON.parse(fs.readFileSync(scanResult.packageJsonPath, 'utf8'))
+  const lock = scanResult.packageLockPath ? JSON.parse(fs.readFileSync(scanResult.packageLockPath, 'utf8')) : null
+  const r = await analyzeProject({ pkg, lock, provider: vulnerabilityProvider(), options: { signingKeyPem: signingKeys().privateKeyPem, trustedPublicKeyPem: signingKeys().publicKeyPem } })
+  const pid = String(project._id)
+  const deps = [...r.graph.nodes.values()].map((n, i) => ({
+    _id: `dep-${pid}-${i}`, projectId: project._id, name: n.name, resolvedVersion: n.version, type: n.isDirect ? 'direct' : 'transitive',
+    componentKey: n.key, purl: n.purl, scope: n.scope, isDevDependency: n.scope === 'dev' || n.scope === 'devOptional', isOptional: n.scope === 'optional',
+    depth: (r.metrics.perNode.get(n.key) || {}).depth, pathCount: String((r.metrics.perNode.get(n.key) || {}).pathCount || 1n),
+    parentNames: r.graph.edges.filter(e => e.to === n.key).map(e => (e.from === '__root__' ? 'Application' : e.from)),
+    paths: ((r.metrics.perNode.get(n.key) || {}).examplePaths || []).map(p => p.map(k => (k === '__root__' ? 'Application' : k)))
+  }))
+  inMemoryStore.dependencies.set(pid, deps)
+  inMemoryStore.vulnerabilities.set(pid, r.findings.map((f, i) => ({ _id: `vul-${pid}-${i}`, projectId: project._id, ...f, fixedVersions: f.fixedVersion ? [f.fixedVersion] : [] })))
+  inMemoryStore.licenses.set(pid, r.licenseRows.map((l, i) => ({ _id: `lic-${pid}-${i}`, projectId: project._id, packageName: l.name, packageVersion: l.version, detectedLicense: l.raw ?? null, normalizedLicense: l.expression || 'UNKNOWN', spdxIdentifier: l.licenseIds, complianceStatus: l.legacyStatus === 'REVIEW' && l.verdict === 'FAIL' ? 'REJECTED' : l.legacyStatus, category: l.category, verdict: l.verdict, expression: l.expression })))
+  inMemoryStore.risks.set(pid, r.findings.map((f, i) => ({ _id: `risk-${pid}-${i}`, projectId: project._id, packageName: f.packageName, packageVersion: f.packageVersion, vulnerabilitySeverity: f.severity, cvssScore: f.cvssScore, dependencyType: f.depth === 1 ? 'DIRECT' : 'TRANSITIVE', riskScore: f.riskScore, riskLevel: f.riskLevel, priority: f.remediationPriority, reasons: f.reasons, scope: f.scope, exposure: f.exposure })))
+  inMemoryStore.sboms.set(pid, { _id: `sbom-${pid}`, projectId: project._id, format: 'CycloneDX JSON', specVersion: r.bom.specVersion, componentCount: r.bom.components.length, qualityScore: r.quality.score, ntiaScore: r.quality.ntiaScore, integrityStatus: r.integrity.status, schemaValid: r.schema.valid, generationStatus: 'COMPLETED', bom: r.bom })
+  inMemoryStore.policies.set(pid, { overall: r.policy.overall, policies: r.policy.policies, trace: r.policy.trace, evaluatedAt: new Date().toISOString() })
+  inMemoryStore.reports.set(pid, { _id: `rep-${pid}`, projectId: project._id, overallStatus: r.status, summaryData: r.report })
+  Object.assign(project, {
+    dependencyAnalysisStatus: 'COMPLETED', totalDependencies: r.report.dependencies.total, directDependencies: r.report.dependencies.direct, transitiveDependencies: r.report.dependencies.transitive,
+    averageRiskScore: r.riskSummary.meanRiskScore, projectRiskIndex: r.riskSummary.projectRiskIndex, riskLevel: r.riskSummary.projectRiskLevel,
+    totalLicensedDependencies: r.licenseRows.filter(l => l.expression).length, approvedLicenses: r.licenseRows.filter(l => l.verdict === 'PASS').length,
+    sbomQualityScore: r.quality.score, sbomIntegrityStatus: r.integrity.status, policyVerdict: r.policy.overall, complianceStatus: r.status
+  })
+  inMemoryStore.projects.set(pid, project)
+  return r
 }
 
-module.exports = {
-  runCommonAnalysisPipeline
-};
+async function runCommonAnalysisPipeline(project, workspaceDir) {
+  project.analysisStatus = 'SCANNING'
+  if (dbReady() && project.save) await project.save()
+
+  // Stages 1-2: static manifest scan (no install scripts are ever executed)
+  const scanResult = await scanProject(workspaceDir)
+  if (scanResult.status === 'INVALID') {
+    project.analysisStatus = 'FAILED'
+    project.analysisError = scanResult.error || 'No supported dependency manifest found'
+    if (dbReady() && project.save) await project.save()
+    const err = new Error(scanResult.error || 'No supported dependency manifest found')
+    err.status = 400
+    err.code = 'MANIFEST_NOT_FOUND'
+    throw err
+  }
+  project.projectName = scanResult.projectName || project.name || 'Analyzed Project'
+  project.projectVersion = scanResult.projectVersion || null
+  project.projectLicense = scanResult.projectLicense || null
+  project.ecosystem = scanResult.ecosystem || 'npm'
+  project.packageManager = scanResult.packageManager || 'npm'
+  project.packageJsonPath = scanResult.packageJsonPath
+  project.packageLockPath = scanResult.packageLockPath
+  project.analysisStatus = 'VALID'
+  project.analyzedAt = new Date()
+  if (dbReady() && project.save) await project.save()
+
+  if (!dbReady()) {
+    const r = await runInMemory(project, scanResult)
+    return { project, scanResult, depAnalysis: { totalDependencies: r.report.dependencies.total, directDependencies: r.report.dependencies.direct, transitiveDependencies: r.report.dependencies.transitive } }
+  }
+
+  const stageErrors = []
+  const stage = async (name, fn) => {
+    try { await fn() } catch (e) { stageErrors.push(`${name}: ${e.message}`); console.warn(`[pipeline] ${name} failed:`, e.message) }
+    const updated = await Project.findById(project._id)
+    if (updated) project = updated
+  }
+
+  // Stage 3: dependency graph
+  let depAnalysis = null
+  await stage('dependencies', async () => {
+    depAnalysis = await dependencyAnalyzer.analyze(workspaceDir, scanResult.packageJsonPath, scanResult.packageLockPath)
+    await Dependency.deleteMany({ projectId: project._id })
+    const docs = depAnalysis.dependencies.map(d => dependencyAnalyzer.toDependencyDoc(project._id, d))
+    if (docs.length) await Dependency.insertMany(docs)
+    Object.assign(project, {
+      dependencyAnalysisStatus: 'COMPLETED', dependencyAnalysisCompletedAt: new Date(), lockfileVersion: depAnalysis.lockfileVersion,
+      totalDependencies: depAnalysis.totalDependencies, directDependencies: depAnalysis.directDependencies, transitiveDependencies: depAnalysis.transitiveDependencies,
+      dependencyCounts: { ...(scanResult.dependencyCounts || {}) }
+    })
+    await project.save()
+  })
+  if (project.dependencyAnalysisStatus === 'COMPLETED') {
+    await stage('vulnerabilities', () => vulnerabilityAnalyzer.analyze(project._id))
+    await stage('licenses', () => licenseAnalyzer.analyze(project._id))
+    await stage('risk', () => riskAnalyzer.analyze(project._id))
+    await stage('sbom', () => sbomGenerator.generateAndStore(project._id))
+  }
+  await stage('policy+recommendations+report', async () => {
+    await recommendationEngine.generateRecommendations(project._id)
+    await complianceReportGenerator.generateComplianceReport(project._id)
+  })
+  if (stageErrors.length) {
+    project.analysisError = stageErrors.join(' | ').slice(0, 2000)
+    await project.save()
+  }
+  return { project, scanResult, depAnalysis, stageErrors }
+}
+
+module.exports = { runCommonAnalysisPipeline }

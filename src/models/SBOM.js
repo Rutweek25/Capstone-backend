@@ -12,6 +12,12 @@ const SBOMSchema = new mongoose.Schema({
   integrityHash: { type: String },
   integrityStatus: { type: String },
   generationStatus: { type: String, default: 'COMPLETED' },
+  // ---- SDSCC v2 fields
+  ntiaScore: { type: Number },
+  qualityDetails: { type: mongoose.Schema.Types.Mixed },
+  schemaValid: { type: Boolean },
+  signatureAlgorithm: { type: String },
+  publicKey: { type: String },
   generationError: { type: String }
 })
 

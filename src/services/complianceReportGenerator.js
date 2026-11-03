@@ -1,161 +1,68 @@
+'use strict'
+/**
+ * Final compliance report (SDSCC v2, report version 2.0).
+ * v1 defaulted a missing SBOM to quality 100 / VERIFIED inside the report while the policy
+ * engine treated the same gap as quality 0 (FAIL), and reported COMPLIANT even when the
+ * vulnerability scan had failed. v2 reports exactly what was measured and is fail-closed.
+ */
 const fs = require('fs')
 const path = require('path')
-const mongoose = require('mongoose')
 const ComplianceReport = require('../models/ComplianceReport')
 const Project = require('../models/Project')
 const Dependency = require('../models/Dependency')
 const Vulnerability = require('../models/Vulnerability')
 const License = require('../models/License')
-const RiskAnalysis = require('../models/RiskAnalysis')
 const SBOM = require('../models/SBOM')
 const Recommendation = require('../models/Recommendation')
 const { evaluatePolicies } = require('./policyEngine')
 const { generateRecommendations } = require('./recommendationEngine')
 
+const countBy = (arr, f) => arr.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m }, {})
+
 async function generateComplianceReport(projectId) {
   const project = await Project.findById(projectId)
   if (!project) throw new Error('Project not found')
+  if (project.analysisStatus !== 'VALID') return { overallStatus: 'ANALYSIS_INCOMPLETE', message: 'Project scanning has not been completed.' }
 
-  // Check analysis completion
-  if (project.analysisStatus !== 'VALID') {
-    return {
-      overallStatus: 'ANALYSIS_INCOMPLETE',
-      message: 'Project scanning has not been completed.'
-    }
-  }
-
-  // Ensure fresh recommendations exist
   let recs = await Recommendation.find({ projectId }).lean()
-  if (!recs || recs.length === 0) {
-    try {
-      const recRes = await generateRecommendations(projectId)
-      recs = recRes.recommendations || []
-    } catch (e) {
-      recs = []
-    }
-  }
-
-  // Load analysis data
-  const deps = await Dependency.find({ projectId }).lean()
-  const vulns = await Vulnerability.find({ projectId }).lean()
-  const licenses = await License.find({ projectId }).lean()
-  const risks = await RiskAnalysis.find({ projectId }).lean()
-  const sbomDoc = await SBOM.findOne({ projectId }).lean()
-
-  let policyEval = null
-  try {
-    policyEval = await evaluatePolicies(projectId)
-  } catch (e) {
-    policyEval = { overall: 'REVIEW', policies: {} }
-  }
-
-  // Map compliance status from Policy Engine
-  let overallStatus = 'ANALYSIS_INCOMPLETE'
-  if (policyEval && policyEval.overall) {
-    if (policyEval.overall === 'FAIL') overallStatus = 'NON_COMPLIANT'
-    else if (policyEval.overall === 'REVIEW') overallStatus = 'REVIEW_REQUIRED'
-    else if (policyEval.overall === 'PASS') overallStatus = 'COMPLIANT'
-  }
-
-  // Summaries
-  const depSummary = {
-    total: deps.length,
-    direct: deps.filter(d => d.type === 'direct').length,
-    transitive: deps.filter(d => d.type === 'transitive').length,
-    dev: deps.filter(d => d.isDevDependency).length,
-    production: deps.filter(d => !d.isDevDependency).length
-  }
-
-  const vulnSummary = {
-    total: vulns.length,
-    critical: vulns.filter(v => (v.severity||'').toUpperCase().includes('CRITICAL')).length,
-    high: vulns.filter(v => (v.severity||'').toUpperCase().includes('HIGH')).length,
-    medium: vulns.filter(v => (v.severity||'').toUpperCase().includes('MEDIUM')).length,
-    low: vulns.filter(v => (v.severity||'').toUpperCase().includes('LOW')).length
-  }
-
-  const licSummary = {
-    total: licenses.length,
-    approved: licenses.filter(l => l.complianceStatus === 'APPROVED').length,
-    review: licenses.filter(l => l.complianceStatus === 'REVIEW').length,
-    unknown: licenses.filter(l => l.complianceStatus === 'UNKNOWN').length
-  }
-
-  const sbomSummary = sbomDoc ? {
-    format: sbomDoc.format || 'CycloneDX JSON',
-    specVersion: sbomDoc.specVersion || '1.4',
-    componentCount: sbomDoc.componentCount || deps.length,
-    qualityScore: sbomDoc.qualityScore || 100,
-    integrityStatus: sbomDoc.integrityStatus || 'VERIFIED',
-    generatedAt: sbomDoc.generatedAt
-  } : { format: 'CycloneDX JSON', specVersion: '1.4', componentCount: 0, qualityScore: 0, integrityStatus: 'UNKNOWN' }
-
-  const riskSummary = {
-    averageRiskScore: project.averageRiskScore || 0,
-    critical: project.criticalRiskCount || 0,
-    high: project.highRiskCount || 0,
-    medium: project.mediumRiskCount || 0,
-    low: project.lowRiskCount || 0
-  }
-
-  const recSummary = {
-    total: recs.length,
-    critical: recs.filter(r => r.priority === 'CRITICAL').length,
-    high: recs.filter(r => r.priority === 'HIGH').length,
-    medium: recs.filter(r => r.priority === 'MEDIUM').length,
-    low: recs.filter(r => r.priority === 'LOW').length,
-    open: recs.filter(r => r.status === 'OPEN').length
-  }
+  if (!recs.length) { try { recs = (await generateRecommendations(projectId)).recommendations || [] } catch (e) { recs = [] } }
+  const [deps, vulns, licenses, sbomDoc] = await Promise.all([
+    Dependency.find({ projectId }).lean(), Vulnerability.find({ projectId }).lean(), License.find({ projectId }).lean(), SBOM.findOne({ projectId }).lean()
+  ])
+  let policyEval
+  try { policyEval = await evaluatePolicies(projectId) } catch (e) { policyEval = { overall: 'REVIEW', status: 'ANALYSIS_INCOMPLETE', policies: {}, trace: [], incompleteStages: ['policy'] } }
+  const overallStatus = policyEval.status || { FAIL: 'NON_COMPLIANT', REVIEW: 'REVIEW_REQUIRED', PASS: 'COMPLIANT' }[policyEval.overall] || 'ANALYSIS_INCOMPLETE'
 
   const reportContent = {
-    reportVersion: '1.0',
+    reportVersion: '2.0',
     generatedAt: new Date().toISOString(),
-    project: {
-      id: project._id,
-      name: project.projectName || project.name,
-      version: project.projectVersion || '1.0.0',
-      ecosystem: project.ecosystem || 'npm',
-      packageManager: project.packageManager || 'npm',
-      scanDate: project.analyzedAt || project.createdAt
+    project: { id: project._id, name: project.projectName || project.name, version: project.projectVersion || null, license: project.projectLicense || null, ecosystem: project.ecosystem || 'npm', lockfileVersion: project.lockfileVersion || null, scanDate: project.analyzedAt || project.createdAt },
+    dependencies: {
+      total: deps.length, direct: deps.filter(d => d.type === 'direct').length, transitive: deps.filter(d => d.type === 'transitive').length,
+      byScope: countBy(deps, d => d.scope || (d.isDevDependency ? 'dev' : 'prod')), maxDepth: deps.reduce((a, d) => Math.max(a, d.depth || 0), 0),
+      inCycles: deps.filter(d => d.inCycle).length, unresolved: deps.filter(d => d.unresolved).length
     },
-    dependencies: depSummary,
-    vulnerabilities: vulnSummary,
-    licenses: licSummary,
-    sbom: sbomSummary,
-    risk: riskSummary,
-    policies: policyEval ? policyEval.policies : {},
-    recommendations: recSummary,
-    compliance: {
-      status: overallStatus,
-      policyVerdict: policyEval ? policyEval.overall : 'UNKNOWN'
-    }
+    vulnerabilities: { total: vulns.length, bySeverity: countBy(vulns, v => v.severity || 'UNKNOWN'), imputedSeverity: vulns.filter(v => v.severityImputed).length, malicious: vulns.filter(v => v.malicious).length, scanStatus: project.vulnerabilityAnalysisStatus || 'NOT_RUN', scanError: project.vulnerabilityAnalysisError || null },
+    licenses: { total: licenses.length, byCategory: countBy(licenses, l => l.category || 'UNKNOWN'), byVerdict: countBy(licenses, l => l.verdict || 'UNKNOWN'), legacy: countBy(licenses, l => l.complianceStatus) },
+    sbom: sbomDoc ? { format: sbomDoc.format, specVersion: sbomDoc.specVersion, componentCount: sbomDoc.componentCount, qualityScore: sbomDoc.qualityScore, ntiaScore: sbomDoc.ntiaScore, schemaValid: sbomDoc.schemaValid, integrityStatus: sbomDoc.integrityStatus, signature: sbomDoc.signatureAlgorithm, generatedAt: sbomDoc.generatedAt } : { generated: false },
+    risk: { model: 'CSR-2.0', projectRiskIndex: project.projectRiskIndex ?? null, riskMass: project.riskMass ?? null, meanRiskScore: project.averageRiskScore ?? null, critical: project.criticalRiskCount || 0, high: project.highRiskCount || 0, medium: project.mediumRiskCount || 0, low: project.lowRiskCount || 0 },
+    policies: policyEval.policies,
+    policyTrace: policyEval.trace,
+    recommendations: { total: recs.length, ...countBy(recs, r => r.priority), open: recs.filter(r => r.status === 'OPEN').length },
+    compliance: { status: overallStatus, policyVerdict: policyEval.overall, incompleteStages: policyEval.incompleteStages || [] }
   }
 
-  // Ensure backend/reports directory exists
   const reportsDir = path.join(__dirname, '../../reports')
   await fs.promises.mkdir(reportsDir, { recursive: true })
-
-  const fileName = `report-${project._id}-${Date.now()}.json`
-  const filePath = path.join(reportsDir, fileName)
-
+  const filePath = path.join(reportsDir, `report-${project._id}-${Date.now()}.json`)
   await fs.promises.writeFile(filePath, JSON.stringify(reportContent, null, 2), 'utf8')
-
-  // Save report document in MongoDB
+  const rc = reportContent.recommendations
   const reportDoc = await ComplianceReport.create({
-    projectId: project._id,
-    reportType: 'FINAL_COMPLIANCE_REPORT',
-    reportVersion: '1.0',
-    generatedAt: new Date(),
-    overallStatus,
-    riskScore: project.averageRiskScore || 0,
-    policyStatus: policyEval ? policyEval.policies : {},
-    recommendationCount: recSummary,
-    filePath,
-    format: 'JSON',
-    generationStatus: 'COMPLETED',
-    summaryData: reportContent
+    projectId: project._id, reportType: 'FINAL_COMPLIANCE_REPORT', reportVersion: '2.0', generatedAt: new Date(), overallStatus,
+    riskScore: project.projectRiskIndex ?? 0, policyStatus: policyEval.policies,
+    recommendationCount: { total: rc.total, critical: rc.CRITICAL || 0, high: rc.HIGH || 0, medium: rc.MEDIUM || 0, low: rc.LOW || 0, open: rc.open },
+    filePath, format: 'JSON', generationStatus: 'COMPLETED', summaryData: reportContent
   })
-
   return { report: reportDoc, summary: reportContent }
 }
 

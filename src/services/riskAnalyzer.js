@@ -1,154 +1,105 @@
+'use strict'
 /**
- * Risk Analyzer
+ * Risk analyzer (SDSCC v2, model CSR-2.0).
  *
- * This module computes a contextual risk score for each vulnerability in a project.
- * The model is project-defined and uses weighted inputs. It is NOT CVSS.
+ * v1 used  R = 0.5·S + 0.2·C + 0.15·F + 0.15·L  where F = 100 when a fix exists (so a fix
+ * *raised* the risk), L mixed licence status into security risk, UNKNOWN severity scored 0
+ * (and, because of the OSV batch defect, every severity was UNKNOWN), a CVSS 10.0 issue in a
+ * transitive dependency without a fix scored 60 (MEDIUM), and the project figure was the mean
+ * (adding a LOW finding lowered project risk). It also issued two database queries per finding.
  *
- * Weights (project-defined):
- *  - Vulnerability Severity: 50%
- *  - Dependency Context: 20%
- *  - Fix Availability: 15%
- *  - License/Policy Impact: 15%
- *
- * Severity mapping (if CVSS absent):
- *  CRITICAL -> 100, HIGH -> 80, MEDIUM -> 60, LOW -> 30, UNKNOWN -> 0
+ * v2 separates contextual security risk (severity x graph exposure) from remediation priority
+ * (risk x actionability), keeps licence compliance out of security risk and aggregates
+ * monotonically. The v1 helpers below are retained only for backward compatibility.
  */
-
 const Vulnerability = require('../models/Vulnerability')
 const Dependency = require('../models/Dependency')
 const License = require('../models/License')
 const RiskAnalysis = require('../models/RiskAnalysis')
 const Project = require('../models/Project')
+const { scoreFindings, aggregate, DEFAULT_PARAMS } = require('../core/risk')
+const { computeFixes } = require('../core/remediation')
+const { graphFromDependencies, metricsFromDependencies, keyOfDep } = require('./coreAdapter')
 
-const WEIGHTS = {
-  severity: 0.50,
-  context: 0.20,
-  fix: 0.15,
-  license: 0.15
-}
-
-function severityToScore(vuln){
-  if (typeof vuln.cvssScore === 'number') {
-    // 0-10 -> 0-100
-    return Math.max(0, Math.min(100, (vuln.cvssScore / 10) * 100))
-  }
-  const s = (vuln.severity || 'UNKNOWN').toUpperCase()
+// ---- v1 helpers (legacy API, unchanged semantics)
+const WEIGHTS = { severity: 0.50, context: 0.20, fix: 0.15, license: 0.15 }
+function severityToScore(vuln) {
+  if (typeof vuln.cvssScore === 'number') return Math.max(0, Math.min(100, (vuln.cvssScore / 10) * 100))
   const map = { CRITICAL: 100, HIGH: 80, MEDIUM: 60, LOW: 30, UNKNOWN: 0 }
-  return map[s] || 0
+  return map[(vuln.severity || 'UNKNOWN').toUpperCase()] || 0
 }
-
-function dependencyContextScore(dep){
+function dependencyContextScore(dep) {
   if (!dep) return { score: 0, label: 'UNKNOWN' }
   const type = (dep.type || '').toLowerCase()
-  let base = 50
-  if (type === 'direct') base = 80
-  else if (type === 'transitive') base = 50
-  // multiple paths increases importance modestly
-  const paths = (dep.paths || []).length || 0
-  const boost = Math.min(10, Math.max(0, (paths - 1) * 5))
+  const base = type === 'direct' ? 80 : 50
+  const boost = Math.min(10, Math.max(0, ((dep.paths || []).length - 1) * 5))
   return { score: Math.min(100, base + boost), label: type.toUpperCase() || 'UNKNOWN' }
 }
+function fixAvailabilityScore(vuln) { const hasFix = Array.isArray(vuln.fixedVersions) && vuln.fixedVersions.length > 0; return { score: hasFix ? 100 : 0, hasFix } }
+function licenseImpactScore(status) { if (!status) return { score: 25, label: 'UNKNOWN' }; const map = { APPROVED: 0, REVIEW: 50, UNKNOWN: 25 }; return { score: map[status] ?? 25, label: status } }
+function scoreToLevel(score) { if (score >= 90) return 'CRITICAL'; if (score >= 70) return 'HIGH'; if (score >= 40) return 'MEDIUM'; if (score >= 1) return 'LOW'; return 'UNKNOWN' }
 
-function fixAvailabilityScore(vuln){
-  const hasFix = Array.isArray(vuln.fixedVersions) && vuln.fixedVersions.length > 0
-  return { score: hasFix ? 100 : 0, hasFix }
-}
-
-function licenseImpactScore(licenseStatus){
-  if (!licenseStatus) return { score: 25, label: 'UNKNOWN' }
-  const map = { APPROVED: 0, REVIEW: 50, UNKNOWN: 25 }
-  return { score: map[licenseStatus] ?? 25, label: licenseStatus }
-}
-
-function scoreToLevel(score){
-  if (score >= 90) return 'CRITICAL'
-  if (score >= 70) return 'HIGH'
-  if (score >= 40) return 'MEDIUM'
-  if (score >= 1) return 'LOW'
-  return 'UNKNOWN'
-}
-
-async function analyze(projectId){
+async function analyze(projectId, options = {}) {
   const project = await Project.findById(projectId)
   if (!project) throw new Error('Project not found')
 
-  // gather vulnerabilities for project
-  const vulns = await Vulnerability.find({ projectId }).lean()
-
-  // clear previous risk analysis
-  await RiskAnalysis.deleteMany({ projectId })
-
-  const results = []
-
-  for (const v of vulns){
-    const dep = v.dependencyId ? await Dependency.findById(v.dependencyId).lean() : null
-    const lic = v.dependencyId ? await License.findOne({ projectId, dependencyId: v.dependencyId }).lean() : null
-
-    const sevScore = severityToScore(v)
-    const ctx = dependencyContextScore(dep)
-    const fix = fixAvailabilityScore(v)
-    const licImpact = licenseImpactScore(lic ? lic.complianceStatus : null)
-
-    // Weighted sum
-    const raw = (sevScore * WEIGHTS.severity) + (ctx.score * WEIGHTS.context) + (fix.score * WEIGHTS.fix) + (licImpact.score * WEIGHTS.license)
-    const riskScore = Math.round(Math.max(0, Math.min(100, raw)))
-    const riskLevel = scoreToLevel(riskScore)
-
-    const reasons = []
-    reasons.push(`Vulnerability severity is ${v.severity || 'UNKNOWN'}.`)
-    if (typeof v.cvssScore === 'number') reasons.push(`CVSS score is ${v.cvssScore}.`)
-    reasons.push(`Dependency is ${ctx.label || 'UNKNOWN'}.`)
-    reasons.push(fix.hasFix ? 'A fixed version is available.' : 'No fixed version information available.')
-    reasons.push(`License status is ${lic ? lic.complianceStatus || 'UNKNOWN' : 'UNKNOWN'}.`)
-
-    const doc = await RiskAnalysis.create({
-      projectId,
-      dependencyId: v.dependencyId,
-      vulnerabilityId: v._id,
-      packageName: v.packageName,
-      packageVersion: v.packageVersion,
-      vulnerabilitySeverity: v.severity,
-      cvssScore: v.cvssScore,
-      dependencyType: ctx.label,
-      dependencyPaths: dep ? (dep.paths || []) : [],
-      fixAvailable: fix.hasFix,
-      licenseStatus: lic ? lic.complianceStatus : null,
-      riskScore,
-      riskLevel,
-      priority: riskScore,
-      reasons,
-      calculatedAt: new Date()
-    })
-
-    results.push(doc)
-  }
-
-  // update project aggregates
-  const agg = await RiskAnalysis.aggregate([
-    { $match: { projectId: project._id } },
-    { $group: { _id: '$riskLevel', count: { $sum: 1 }, avg: { $avg: '$riskScore' } } }
+  const [vulns, deps, licenses] = await Promise.all([
+    Vulnerability.find({ projectId }).lean(),
+    Dependency.find({ projectId }).lean(),
+    License.find({ projectId }).lean()
   ])
+  const graph = graphFromDependencies(project, deps)
+  const metrics = metricsFromDependencies(deps)
+  const licByDep = new Map(licenses.map(l => [String(l.dependencyId), l]))
+  const depById = new Map(deps.map(d => [String(d._id), d]))
 
-  const counts = { CRITICAL:0, HIGH:0, MEDIUM:0, LOW:0, UNKNOWN:0 }
-  let total = 0, totalScore = 0
-  for (const a of agg){
-    counts[a._id] = a.count
-    total += a.count
-    totalScore += (a.avg || 0) * a.count
-  }
-  const averageRiskScore = total ? Math.round(totalScore / total) : 0
+  const findings = vulns.map(v => {
+    const d = v.dependencyId ? depById.get(String(v.dependencyId)) : null
+    return {
+      _vulnId: v._id, _depId: v.dependencyId, componentKey: v.componentKey || (d ? keyOfDep(d) : `${v.packageName}@${v.packageVersion}`),
+      packageName: v.packageName, packageVersion: v.packageVersion, vulnerabilityId: v.vulnerabilityId,
+      cvssScore: typeof v.cvssScore === 'number' ? v.cvssScore : null, cvssVersion: v.cvssVersion, severity: v.severity || 'UNKNOWN',
+      severityImputed: v.severityImputed ?? (typeof v.cvssScore !== 'number'), malicious: !!v.malicious,
+      affectedRanges: v.affectedRanges || [], affectedVersions: v.affectedVersions || [],
+      fixedVersion: v.fixedVersion || (v.fixedVersions && v.fixedVersions[0]) || null, fixAvailable: !!(v.fixedVersion || (v.fixedVersions && v.fixedVersions.length))
+    }
+  }).filter(f => graph.nodes.has(f.componentKey))
 
+  const fixes = computeFixes(findings, graph)
+  const scored = scoreFindings(findings, graph.nodes, metrics, fixes, options.params || DEFAULT_PARAMS)
+
+  await RiskAnalysis.deleteMany({ projectId })
+  const docs = scored.map(f => {
+    const fx = fixes.get(f.componentKey) || {}
+    const m = metrics.get(f.componentKey) || {}
+    const lic = f._depId ? licByDep.get(String(f._depId)) : null
+    return {
+      projectId, dependencyId: f._depId, vulnerabilityId: f._vulnId, packageName: f.packageName, packageVersion: f.packageVersion,
+      vulnerabilitySeverity: f.severity, cvssScore: f.cvssScore, dependencyType: graph.nodes.get(f.componentKey).isDirect ? 'DIRECT' : 'TRANSITIVE',
+      dependencyPaths: (m.examplePaths || []).map(p => p.map(k => (k === '__root__' ? 'Application' : k))), fixAvailable: f.fixAvailable,
+      licenseStatus: lic ? lic.complianceStatus : null, riskScore: f.riskScore, riskLevel: f.riskLevel, priority: f.remediationPriority,
+      reasons: f.reasons, modelVersion: f.modelVersion, scope: f.scope, depth: f.depth, pathCount: f.pathCount, exposure: f.exposure,
+      cvssBand: f.cvssBand, remediationPriority: f.remediationPriority, fixability: fx.fixability, safeVersion: fx.safeVersion,
+      upgradeType: fx.upgradeType, breaking: fx.breaking, introducers: f.introducers, severityImputed: f.severityImputed, malicious: f.malicious,
+      calculatedAt: new Date()
+    }
+  })
+  if (docs.length) await RiskAnalysis.insertMany(docs)
+
+  const agg = aggregate(scored)
   project.riskAnalysisStatus = 'COMPLETED'
   project.riskAnalysisCompletedAt = new Date()
-  project.criticalRiskCount = counts.CRITICAL || 0
-  project.highRiskCount = counts.HIGH || 0
-  project.mediumRiskCount = counts.MEDIUM || 0
-  project.lowRiskCount = counts.LOW || 0
-  project.unknownRiskCount = counts.UNKNOWN || 0
-  project.averageRiskScore = averageRiskScore
+  project.criticalRiskCount = agg.counts.CRITICAL
+  project.highRiskCount = agg.counts.HIGH
+  project.mediumRiskCount = agg.counts.MEDIUM
+  project.lowRiskCount = agg.counts.LOW
+  project.unknownRiskCount = agg.counts.UNKNOWN
+  project.averageRiskScore = agg.meanRiskScore // kept for the existing dashboard
+  project.projectRiskIndex = agg.projectRiskIndex
+  project.riskMass = agg.riskMass
   await project.save()
 
-  return { results, summary: { total, critical: project.criticalRiskCount, high: project.highRiskCount, medium: project.mediumRiskCount, low: project.lowRiskCount, unknown: project.unknownRiskCount, averageRiskScore } }
+  return { results: docs, summary: { total: scored.length, critical: agg.counts.CRITICAL, high: agg.counts.HIGH, medium: agg.counts.MEDIUM, low: agg.counts.LOW, unknown: agg.counts.UNKNOWN, averageRiskScore: agg.meanRiskScore, projectRiskIndex: agg.projectRiskIndex, projectRiskLevel: agg.projectRiskLevel, riskMass: agg.riskMass } }
 }
 
 module.exports = { analyze, WEIGHTS, severityToScore, dependencyContextScore, fixAvailabilityScore, licenseImpactScore, scoreToLevel }

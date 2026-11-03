@@ -37,7 +37,7 @@ async function findPackageJson(startDir) {
     for (const d of dirents) {
       if (d.isDirectory() && IGNORED_DIRS.has(d.name)) continue
       const full = path.join(dir, d.name)
-      if (d.isFile() && d.name === 'package.json') return full
+      if (d.isFile() && d.name === 'package.json' && isInside(startDir, full)) return full
       if (d.isDirectory()) queue.push(full)
     }
   }
@@ -83,8 +83,9 @@ function summarizeDeps(pkg) {
 }
 
 async function scanProject(extractedDir) {
-  // Ensure path safety
-  if (!isInside(extractedDir, extractedDir)) {
+  // Ensure the workspace is an existing directory (v1 compared the path with itself: a no-op)
+  const st = await fs.promises.stat(extractedDir).catch(() => null)
+  if (!st || !st.isDirectory()) {
     throw new Error('Invalid extraction path')
   }
 
@@ -117,6 +118,7 @@ async function scanProject(extractedDir) {
     packageLockPath: lockPath || null,
     projectName: pkg.name || null,
     projectVersion: pkg.version || null,
+    projectLicense: pkg.license || pkg.licenses || null,
     dependencyCounts,
     status: 'VALID'
   }

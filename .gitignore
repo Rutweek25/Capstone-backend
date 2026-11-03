@@ -6,3 +6,7 @@ reports/
 temp/
 .temp/
 .DS_Store
+
+# SBOM signing keys (never commit)
+keys/
+*.pem
