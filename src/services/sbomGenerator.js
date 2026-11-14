@@ -21,6 +21,13 @@ const { graphFromDependencies, metricsFromDependencies, signingKeys, keyOfDep } 
 
 const OUT_DIR = path.join(__dirname, '../../generated-sboms')
 
+// A stored identifier may be one SPDX id, a list of ids, or (older records) a whole expression;
+// only bare ids may go into a CycloneDX license.id (expressions use license.expression)
+function spdxIds(v) {
+  const list = Array.isArray(v) ? v : (v ? [v] : [])
+  return list.filter(x => typeof x === 'string' && /^[A-Za-z0-9.+-]+$/.test(x))
+}
+
 async function generateSBOM(projectId, options = {}) {
   const project = await Project.findById(projectId)
   if (!project) throw new Error('Project not found')
@@ -29,7 +36,7 @@ async function generateSBOM(projectId, options = {}) {
   const [deps, licenses] = await Promise.all([Dependency.find({ projectId }).lean(), License.find({ projectId }).lean()])
   const graph = graphFromDependencies(project, deps)
   const metrics = metricsFromDependencies(deps)
-  const licMap = new Map(licenses.map(l => [l.componentKey || keyOfDep({ name: l.packageName, resolvedVersion: l.packageVersion }), { expression: l.expression || null, licenseIds: Array.isArray(l.spdxIdentifier) ? l.spdxIdentifier : (l.spdxIdentifier ? [l.spdxIdentifier] : []) }]))
+  const licMap = new Map(licenses.map(l => [l.componentKey || keyOfDep({ name: l.packageName, resolvedVersion: l.packageVersion }), { expression: l.expression || null, licenseIds: spdxIds(l.spdxIdentifier) }]))
 
   let bom = buildCycloneDX(graph, { licenses: licMap, metrics, timestamp: options.timestamp })
   const keys = signingKeys()

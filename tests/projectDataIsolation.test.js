@@ -162,7 +162,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
                 id: 'OSV-ALPHA-1',
                 aliases: ['CVE-2021-23337'],
                 summary: 'Prototype Pollution in lodash',
-                cvss: [{ score: 9.8, vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }],
+                severity: [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }], // OSV schema: CVSS vector string
                 database_specific: { severity: 'CRITICAL' }
               }
             ]
@@ -186,7 +186,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
                 id: 'OSV-BETA-1',
                 aliases: ['CVE-2023-45857'],
                 summary: 'CSRF in axios',
-                cvss: [{ score: 3.5, vector: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N' }],
+                severity: [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N' }], // OSV schema: CVSS vector string
                 database_specific: { severity: 'LOW' }
               }
             ]
@@ -222,7 +222,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
                 id: 'OSV-ALPHA-1',
                 aliases: ['CVE-2021-23337'],
                 summary: 'Prototype Pollution in lodash',
-                cvss: [{ score: 9.8, vector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }],
+                severity: [{ type: 'CVSS_V3', score: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' }], // OSV schema: CVSS vector string
                 database_specific: { severity: 'CRITICAL' }
               }
             ]
@@ -293,6 +293,10 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
     expect(allLicB).toHaveLength(2)
     expect(allLicA.map(l => l.spdxIdentifier)).toEqual(expect.arrayContaining(['MIT', 'GPL-3.0-only']))
     expect(allLicB.map(l => l.spdxIdentifier)).toEqual(expect.arrayContaining(['MIT', 'Apache-2.0']))
+
+    // License records were inserted directly, so mark the stage as completed (v2 policies are
+    // fail-closed: an unfinished license stage would otherwise yield REVIEW via rule EVD-001)
+    await Project.updateMany({ _id: { $in: [projectA._id, projectB._id] } }, { licenseAnalysisStatus: 'COMPLETED' })
   })
 
   test('4. Risk Analysis: Project-level and dependency-level risk isolation', async () => {
@@ -340,8 +344,11 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
     const policyEvalA = await policyEngine.evaluatePolicies(projectA._id)
     const policyEvalB = await policyEngine.evaluatePolicies(projectB._id)
 
-    // Project A has Review license requirement -> should be REVIEW
-    expect(policyEvalA.overall).toBe('REVIEW')
+    // Project A: a CVSS 9.8 vulnerability in a runtime dependency (lodash, depth 2) has CRITICAL
+    // contextual risk, so security fails; v1 expected REVIEW because its risk formula could never
+    // reach CRITICAL. The license still requires review.
+    expect(policyEvalA.overall).toBe('FAIL')
+    expect(policyEvalA.policies.security.result).toBe('FAIL')
     expect(policyEvalA.policies.license.result).toBe('REVIEW')
 
     // Project B has Low vuln and approved licenses -> should PASS
@@ -371,7 +378,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
     const repB = await complianceReportGenerator.generateComplianceReport(projectB._id)
 
     expect(repA.summary.project.name).toBe('Alpha Service')
-    expect(repA.report.overallStatus).toBe('REVIEW_REQUIRED')
+    expect(repA.report.overallStatus).toBe('NON_COMPLIANT') // CVSS 9.8 runtime dependency (see test 6)
     expect(repA.summary.vulnerabilities.critical).toBe(1)
 
     expect(repB.summary.project.name).toBe('Beta Platform')

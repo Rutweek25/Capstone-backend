@@ -161,7 +161,8 @@ function clusterAliases(records) {
   return [...clusters.values()].map(group => {
     const ids = new Set(); for (const r of group) { ids.add(r.id); for (const a of r.aliases || []) ids.add(a) }
     const all = [...ids].sort()
-    const canonical = all.find(i => i.startsWith('GHSA-')) || all.find(i => i.startsWith('CVE-')) || all[0]
+    // GHSA first (the npm advisory), otherwise the id of an actual record of the cluster (never a bare alias)
+    const canonical = all.find(i => i.startsWith('GHSA-')) || group.map(r => r.id).sort()[0]
     return { canonical, ids: all, records: group }
   })
 }

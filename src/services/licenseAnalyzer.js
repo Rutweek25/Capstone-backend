@@ -20,6 +20,16 @@ const { analyzeLicense, normalize } = require('../core/spdx')
 const { NpmRegistryMetadata } = require('../core/registry')
 const { keyOfDep } = require('./coreAdapter')
 
+// Human-readable form of the raw npm license metadata (string, array or legacy {type, url} object);
+// the raw value itself stays on the Dependency document (licenseRaw) for analysis.
+function licenseDisplay(raw) {
+  if (raw == null || raw === '') return null
+  if (typeof raw === 'string') return raw
+  if (Array.isArray(raw)) return raw.map(licenseDisplay).filter(Boolean).join(' OR ') || null
+  if (typeof raw === 'object') return raw.type || raw.name || raw.id || null
+  return String(raw)
+}
+
 // ---- v1-compatible helpers (kept for API/test compatibility; implemented on the v2 engine)
 const DEFAULT_POLICY = {
   approved: ['MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Unlicense', 'CC0-1.0', '0BSD', 'BlueOak-1.0.0', 'Python-2.0', 'Zlib', 'BSL-1.0', 'MIT-0', 'CC-BY-4.0', 'CC-BY-3.0'],
@@ -64,14 +74,17 @@ async function analyze(projectId, options = {}) {
     const r = analyzeLicense(d.licenseRaw ?? null, { ...ctx, scope: d.scope })
     const detected = !!r.expression
     const legacy = detected ? LEGACY[r.verdict] : (r.verdict === 'PASS' ? 'APPROVED' : 'UNKNOWN')
-    if (detected) summary.detected++; else summary.unknown++
+    // buckets are disjoint (approved / review / rejected / unknown); an undeclared licence on a
+    // build-time-only package is APPROVED, not double-counted as unknown
+    if (detected) summary.detected++
+    if (legacy === 'UNKNOWN') summary.unknown++
     if (legacy === 'APPROVED') summary.approved++
     if (legacy === 'REVIEW') summary.review++
     if (legacy === 'REJECTED') summary.rejected++
     summary.byCategory[r.category] = (summary.byCategory[r.category] || 0) + 1
     return {
       projectId, dependencyId: d._id, componentKey: keyOfDep(d), packageName: d.name, packageVersion: d.resolvedVersion,
-      detectedLicense: d.licenseRaw ?? null, normalizedLicense: r.expression || 'UNKNOWN', spdxIdentifier: r.licenseIds.length === 1 ? r.licenseIds[0] : (r.licenseIds.length ? r.licenseIds : null),
+      detectedLicense: licenseDisplay(d.licenseRaw), normalizedLicense: r.expression || 'UNKNOWN', spdxIdentifier: r.licenseIds.length === 1 ? r.licenseIds[0] : (r.licenseIds.length ? r.licenseIds : null),
       licenseSource: d.licenseRaw == null ? null : (d.licenseSource || 'package-lock'),
       detectionStatus: detected ? 'DETECTED' : 'UNKNOWN', complianceStatus: legacy,
       expression: r.expression, normalizationStatus: r.status, category: r.category, verdict: r.verdict, effectiveLicense: r.effectiveLicense, scope: d.scope
