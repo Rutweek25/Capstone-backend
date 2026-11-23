@@ -1,3 +1,4 @@
+const fs = require('fs');
 const multer = require('multer');
 const path = require('path');
 const crypto = require('crypto');
@@ -6,7 +7,9 @@ const uploadDir = path.join(__dirname, '../../uploads');
 
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    cb(null, uploadDir);
+    // uploads/ is git-ignored, so a fresh clone or a ZIP of the project has no such folder, and
+    // multer does not create a destination returned by a function: create it on demand.
+    fs.mkdir(uploadDir, { recursive: true }, (err) => cb(err || null, uploadDir));
   },
   filename: function (req, file, cb) {
     const id = crypto.randomBytes(8).toString('hex');

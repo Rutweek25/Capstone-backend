@@ -21,8 +21,25 @@ function app() {
 
 describe('uploadMiddleware (multer 2.x)', () => {
   const created = []
-  beforeAll(() => fs.mkdirSync(uploadDir, { recursive: true }))
   afterAll(() => { for (const f of created) fs.rmSync(path.join(uploadDir, f), { force: true }) })
+
+  // Regression: uploads/ is git-ignored, so a fresh clone (or a ZIP without runtime folders) has
+  // none, and multer does not create a destination returned by a function. Every upload then
+  // failed with "ENOENT: no such file or directory, open '.../backend/uploads/<id>-Astro.zip'".
+  test('creates the uploads folder when it does not exist', async () => {
+    const aside = `${uploadDir}.aside-${process.pid}`
+    const existed = fs.existsSync(uploadDir)
+    if (existed) fs.renameSync(uploadDir, aside)
+    try {
+      const res = await request(app()).post('/upload').attach('file', Buffer.from('PK\u0003\u0004demo'), { filename: 'Astro.zip', contentType: 'application/zip' })
+      expect(res.body.message).toBeUndefined()
+      expect(res.status).toBe(200)
+      expect(fs.existsSync(path.join(uploadDir, res.body.saved))).toBe(true)
+    } finally {
+      fs.rmSync(uploadDir, { recursive: true, force: true })
+      if (existed) fs.renameSync(aside, uploadDir)
+    }
+  })
 
   test('accepts a .zip file and stores it under a random prefix', async () => {
     const res = await request(app()).post('/upload').attach('file', Buffer.from('PK\u0003\u0004demo'), { filename: 'project.zip', contentType: 'application/zip' })
