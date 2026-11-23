@@ -10,6 +10,7 @@
  */
 const Policy = require('../models/Policy')
 const Project = require('../models/Project')
+const Dependency = require('../models/Dependency')
 const RiskAnalysis = require('../models/RiskAnalysis')
 const License = require('../models/License')
 const core = require('../core/policy')
@@ -21,12 +22,19 @@ const DEFAULTS = {
   SBOM: { qualityGood: 'PASS', qualityFair: 'REVIEW', qualityPoor: 'FAIL', integrityVerified: 'PASS', integrityModified: 'FAIL' }
 }
 
-function incompleteStages(project) {
+async function incompleteStages(project) {
   const stages = []
   if (project.dependencyAnalysisStatus !== 'COMPLETED') stages.push('dependencies')
   if (project.vulnerabilityAnalysisStatus !== 'COMPLETED') stages.push('vulnerabilities')
   if (project.licenseAnalysisStatus !== 'COMPLETED') stages.push('licenses')
   if (project.riskAnalysisStatus !== 'COMPLETED') stages.push('risk')
+  // Same inventory evidence as the core engine (core/analyze.js), so the web app and the CLI agree:
+  // without a lockfile, or with declared dependencies missing from it, the inventory is incomplete.
+  if (project.dependencyAnalysisStatus === 'COMPLETED') {
+    if (!project.lockfileVersion) stages.push('inventory: no lockfile, transitive dependencies unknown')
+    const unresolved = await Dependency.countDocuments({ projectId: project._id, unresolved: true })
+    if (unresolved) stages.push(`inventory: ${unresolved} declared dependencies missing from lockfile`)
+  }
   return stages
 }
 
@@ -41,7 +49,7 @@ async function evaluatePolicies(projectId) {
     License.find({ projectId }).lean(),
     project.ownerId ? Policy.find({ ownerId: project.ownerId, enabled: true }).lean() : Promise.resolve([])
   ])
-  const missing = incompleteStages(project)
+  const missing = await incompleteStages(project)
   const ctx = {
     findings: risks.map(r => ({ riskLevel: r.riskLevel, scope: r.scope || 'prod', severityImputed: !!r.severityImputed, malicious: !!r.malicious, riskScore: r.riskScore, cvssBand: r.cvssBand })),
     licenses: licenses.map(l => ({ verdict: l.verdict || (l.complianceStatus === 'APPROVED' ? 'PASS' : l.complianceStatus === 'REJECTED' ? 'FAIL' : 'REVIEW'), category: l.category, scope: l.scope })),

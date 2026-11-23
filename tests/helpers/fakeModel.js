@@ -28,6 +28,7 @@ function fakeModel(name) {
     modelName: name, rows,
     find: (q) => query(rows.filter(r => matches(r, q))),
     findOne: (q) => single(rows.find(r => matches(r, q))),
+    countDocuments: async (q) => rows.filter(r => matches(r, q)).length,
     findById: (id) => single(rows.find(r => String(r._id) === String(id))),
     create: async (doc) => { const r = { _id: oid(), ...clone(doc) }; rows.push(r); return wrap(r) },
     insertMany: async (docs) => docs.map(d => { const r = { _id: oid(), ...clone(d) }; rows.push(r); return wrap(r) }),

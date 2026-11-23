@@ -48,7 +48,7 @@ exports.getLicenses = async (req, res, next) => {
 
 exports.getLicenseSummary = async (req, res, next) => {
   try {
-    let summary = { totalDependencies: 0, detected: 0, unknown: 0, approved: 0, review: 0 }
+    let summary = { totalDependencies: 0, detected: 0, unknown: 0, approved: 0, review: 0, rejected: 0 }
     if (mongoose.connection.readyState === 1) {
       const rows = await License.find({ projectId: req.params.id }).lean()
       summary.totalDependencies = rows.length
@@ -57,6 +57,7 @@ exports.getLicenseSummary = async (req, res, next) => {
         else summary.unknown++
         if (r.complianceStatus === 'APPROVED') summary.approved++
         else if (r.complianceStatus === 'REVIEW') summary.review++
+        else if (r.complianceStatus === 'REJECTED') summary.rejected++
       }
     } else {
       const project = inMemoryStore.projects.get(req.params.id)
@@ -66,12 +67,13 @@ exports.getLicenseSummary = async (req, res, next) => {
         detected: project?.totalLicensedDependencies ?? rows.filter(r => r.complianceStatus !== 'UNKNOWN').length,
         unknown: project?.unknownLicenses ?? rows.filter(r => r.complianceStatus === 'UNKNOWN').length,
         approved: project?.approvedLicenses ?? rows.filter(r => r.complianceStatus === 'APPROVED').length,
-        review: project?.reviewLicenses ?? rows.filter(r => r.complianceStatus === 'REVIEW').length
+        review: project?.reviewLicenses ?? rows.filter(r => r.complianceStatus === 'REVIEW').length,
+        rejected: project?.rejectedLicenses ?? rows.filter(r => r.complianceStatus === 'REJECTED').length
       }
     }
     res.json({ projectId: req.params.id, summary })
   } catch (err) {
-    res.json({ projectId: req.params.id, summary: { totalDependencies: 0, detected: 0, unknown: 0, approved: 0, review: 0 } })
+    res.json({ projectId: req.params.id, summary: { totalDependencies: 0, detected: 0, unknown: 0, approved: 0, review: 0, rejected: 0 } })
   }
 }
 

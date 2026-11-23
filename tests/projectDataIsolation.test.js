@@ -78,6 +78,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
       analysisStatus: 'VALID',
       analyzedAt: new Date(),
       dependencyAnalysisStatus: 'COMPLETED',
+      lockfileVersion: 3, // analyzed from a v3 lockfile; without one, EVD-001 (incomplete inventory) applies
       sbomQualityScore: 95,
       sbomIntegrityStatus: 'VERIFIED'
     })
@@ -92,6 +93,7 @@ describe('Multi-Project Data Isolation & Pipeline Test Suite', () => {
       analysisStatus: 'VALID',
       analyzedAt: new Date(),
       dependencyAnalysisStatus: 'COMPLETED',
+      lockfileVersion: 3, // analyzed from a v3 lockfile; without one, EVD-001 (incomplete inventory) applies
       sbomQualityScore: 95,
       sbomIntegrityStatus: 'VERIFIED'
     })

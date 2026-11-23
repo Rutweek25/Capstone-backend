@@ -91,7 +91,7 @@ async function generateRecommendations(projectId) {
   // 4. policy verdict explanations
   if (policyEval && Array.isArray(policyEval.trace)) {
     for (const t of policyEval.trace.filter(x => x.verdict === 'FAIL')) {
-      recDocs.push({ projectId, category: 'POLICY', priority: 'CRITICAL', title: `Policy ${t.ruleId} failed`, description: t.description || t.ruleId, reason: `Observed ${t.value} ${t.op || ''} ${t.threshold ?? ''}`.trim(), packageName: project.projectName || 'Project Root', currentVersion: project.projectVersion || 'n/a', recommendedVersion: 'N/A', action: 'Resolve the findings listed under this rule to restore compliance.', riskScore: 95, riskLevel: 'CRITICAL', status: 'OPEN' })
+      recDocs.push({ projectId, category: 'POLICY', priority: 'CRITICAL', title: `Policy ${t.ruleId} failed`, description: t.description ? `Violated rule: ${t.description} (observed value ${t.value}).` : t.ruleId, reason: `Observed ${t.value} ${t.op || ''} ${t.threshold ?? ''}`.trim(), packageName: project.projectName || 'Project Root', currentVersion: project.projectVersion || 'n/a', recommendedVersion: 'N/A', action: 'Resolve the findings listed under this rule to restore compliance.', riskScore: 95, riskLevel: 'CRITICAL', status: 'OPEN' })
     }
   }
 
