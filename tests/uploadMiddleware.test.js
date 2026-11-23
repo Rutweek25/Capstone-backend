@@ -55,10 +55,40 @@ describe('uploadMiddleware (multer 2.x)', () => {
     expect(res.body.message).toBe('Only ZIP files are allowed')
   })
 
-  test('enforces the 50 MB size limit', async () => {
-    const big = Buffer.alloc(50 * 1024 * 1024 + 1, 0)
-    const res = await request(app()).post('/upload').attach('file', big, { filename: 'big.zip', contentType: 'application/zip' })
-    expect(res.status).toBe(400)
+  // Regression: the upload page promised 200 MB but the middleware enforced 50 MB, so a 60 MB
+  // project ZIP was rejected with a bare "File too large".
+  test('default limit is 200 MB, matching the upload page', () => {
+    expect(process.env.MAX_UPLOAD_MB).toBeUndefined()
+    expect(upload.maxUploadMb).toBe(200)
+  })
+
+  test('accepts a 60 MB ZIP', async () => {
+    const res = await request(app()).post('/upload').attach('file', Buffer.alloc(60 * 1024 * 1024, 0), { filename: 'Astro.zip', contentType: 'application/zip' })
+    expect(res.status).toBe(200)
+    created.push(res.body.saved)
+    expect(res.body.size).toBe(60 * 1024 * 1024)
+  })
+
+  test('over the limit: HTTP 413 with an actionable message (limit configurable with MAX_UPLOAD_MB)', async () => {
+    let mw
+    process.env.MAX_UPLOAD_MB = '1'
+    try {
+      jest.isolateModules(() => { mw = require('../src/middleware/uploadMiddleware') })
+    } finally {
+      delete process.env.MAX_UPLOAD_MB
+    }
+    expect(mw.maxUploadMb).toBe(1)
+    const a = express()
+    a.post('/upload', mw.single('file'), (req, res) => res.json({ saved: path.basename(req.file.path) }))
+    a.use((err, req, res, next) => {
+      const r = mw.uploadErrorResponse(err)
+      if (r) return res.status(r.status).json(r.body)
+      res.status(err.status || 500).json({ message: err.message })
+    })
+    const res = await request(a).post('/upload').attach('file', Buffer.alloc(1024 * 1024 + 1, 0), { filename: 'big.zip', contentType: 'application/zip' })
+    expect(res.status).toBe(413)
     expect(res.body.code).toBe('LIMIT_FILE_SIZE')
+    expect(res.body.message).toMatch(/1 MB upload limit/)
+    expect(res.body.message).toMatch(/without node_modules/)
   })
 })

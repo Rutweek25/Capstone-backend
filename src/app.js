@@ -71,6 +71,8 @@ app.get('/api/system/status', (req, res) => res.json({
 
 // Basic error handler
 app.use((err, req, res, next) => {
+  const uploadError = require('./middleware/uploadMiddleware').uploadErrorResponse(err);
+  if (uploadError) return res.status(uploadError.status).json(uploadError.body);
   console.error('Unhandled server error:', err.message);
   res.status(err.status || 500).json({ message: err.message || 'Internal server error' });
 });
